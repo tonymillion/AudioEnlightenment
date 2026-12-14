@@ -6,10 +6,18 @@
 
 #include "maindatabuffer.h"
 
-bool MainDataBuffer::adddata(const uint8_t * inbuf, uint32_t nSlots, uint32_t   mainDataBegin)
+bool MainDataBuffer::adddata(const uint8_t * inbuf, uint32_t nSlots, uint32_t mainDataBegin)
 {
     if(BitReservoirBytes >= mainDataBegin)
     {
+        // Prevents memcpy past BITRESERVOIR_SIZE (2048) if a corrupted 
+        // SideInfo claims an out-of-range mainDataBegin + nSlots combination.
+        if(mainDataBegin + nSlots > BITRESERVOIR_SIZE)
+        {
+            Reset();
+            return false;
+        }
+
         // adequate "old" main data available (i.e. bit reservoir)
         memmove(BitReservoir, BitReservoir + BitReservoirBytes - mainDataBegin, mainDataBegin);
         memcpy(BitReservoir + mainDataBegin, inbuf, nSlots);
@@ -18,6 +26,13 @@ bool MainDataBuffer::adddata(const uint8_t * inbuf, uint32_t nSlots, uint32_t   
     else
     {
         // not enough data in bit reservoir from previous frames (perhaps starting in middle of file)
+        if(BitReservoirBytes + nSlots > BITRESERVOIR_SIZE)
+        {
+            uint32_t keep = BITRESERVOIR_SIZE - nSlots;
+            memmove(BitReservoir, BitReservoir + BitReservoirBytes - keep, keep);
+            BitReservoirBytes = keep;
+        }
+
         memcpy(BitReservoir + BitReservoirBytes, inbuf, nSlots);
         BitReservoirBytes += nSlots;
 
@@ -27,12 +42,12 @@ bool MainDataBuffer::adddata(const uint8_t * inbuf, uint32_t nSlots, uint32_t   
     return true;
 }
 
-uint32_t    MainDataBuffer::getMainDataBytes(void)
+uint32_t MainDataBuffer::getMainDataBytes(void)
 {
     return BitReservoirBytes;
 }
 
-bool        MainDataBuffer::ExtractBytes(uint8_t * pBuffer, uint32_t bytes)
+bool MainDataBuffer::ExtractBytes(uint8_t * pBuffer, uint32_t bytes)
 {
     if(bytes > BitReservoirBytes)
     {
