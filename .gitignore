@@ -4,4 +4,4 @@
 *.a
 *.wav
 build/
-mp3decode
+/mp3decode
