@@ -95,8 +95,11 @@ int decodeSideInfo(const uint8_t * data, const Header & head, SideInfo * si)
                     si->grinf[gr][ch].Region0Count              = bs.getbits(4);
                     si->grinf[gr][ch].Region1Count              = bs.getbits(3);
 
-                    // make sure the regions sum to 22 or less
-                    if( (si->grinf[gr][ch].Region0Count + si->grinf[gr][ch].Region1Count) > 22 )
+                    // OLD: make sure the regions sum to 22 or less
+                    // UPDATE: this should be 20 not 22 ISO spec says Region0Count and Region1Count
+                    // are both ONE LESS than the actual values so they should never be more than 20 + (2*1 LESS = 2) == 22
+                    // so in other words, this shoiuld be >20 to error
+                    if( (si->grinf[gr][ch].Region0Count + si->grinf[gr][ch].Region1Count) > 20 )
                         return 0;
                 }
 
@@ -168,8 +171,11 @@ int decodeSideInfo(const uint8_t * data, const Header & head, SideInfo * si)
 
                 si->grinf[gr][ch].Region0Count              = bs.getbits(4);
                 si->grinf[gr][ch].Region1Count              = bs.getbits(3);
-                // make sure the regions sum to 22 or less
-                if( (si->grinf[gr][ch].Region0Count + si->grinf[gr][ch].Region1Count) > 22 )
+                // OLD: make sure the regions sum to 22 or less
+                // UPDATE: this should be 20 not 22 ISO spec says Region0Count and Region1Count
+                // are both ONE LESS than the actual values so they should never be more than 20 + (2*1 LESS = 2) == 22
+                // so in other words, this shoiuld be >20 to error
+                if( (si->grinf[gr][ch].Region0Count + si->grinf[gr][ch].Region1Count) > 20 )
                     return 0;
             }
 
