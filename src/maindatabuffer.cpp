@@ -8,6 +8,13 @@
 
 bool MainDataBuffer::adddata(const uint8_t * inbuf, uint32_t nSlots, uint32_t mainDataBegin)
 {
+    // Rejects null pointers or impossibly large frames immediately and resets state cleanly.
+     if (!inbuf || nSlots > BITRESERVOIR_SIZE)
+    {
+        Reset();
+        return false;
+    }
+
     if(BitReservoirBytes >= mainDataBegin)
     {
         // Prevents memcpy past BITRESERVOIR_SIZE (2048) if a corrupted 
