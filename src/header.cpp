@@ -88,21 +88,42 @@ int decodeHeader(const uint8_t * bytes, struct Header * pHeader)
 
     bs.load(bytes, 4);
 
-
     // ultimately we want to read 11 bits
     // the next bit defines MPEG2.5
     // but lets ignore that for the moment eh?
-    if((bs.getbits(12) & 0xfff) != 0xfff)
-        return 0;
+    //if((bs.getbits(12) & 0xfff) != 0xfff)
+    //    return 0;
 
     // read the MPEG version
-    if(bs.get1bit())
+    //if(bs.get1bit())
+    //{
+    //    pHeader->MpegVersion = MPEG1;
+    //}
+    //else
+    //{
+    //    pHeader->MpegVersion = MPEG2;
+    //}
+
+    // NOW we are doing MPEG2.5
+    // 11-bit frame syncword (0x7FF)
+    if ((bs.getbits(11) & 0x7ff) != 0x7ff)
+        return 0;
+
+    // 2-bit MPEG Audio version ID: 00 = MPEG 2.5, 01 = reserved, 10 = MPEG 2, 11 = MPEG 1
+    uint32_t versionBits = bs.getbits(2);
+    switch (versionBits)
     {
-        pHeader->MpegVersion = MPEG1;
-    }
-    else
-    {
-        pHeader->MpegVersion = MPEG2;
+        case 0:
+            pHeader->MpegVersion = MPEG25;
+            break;
+        case 2:
+            pHeader->MpegVersion = MPEG2;
+            break;
+        case 3:
+            pHeader->MpegVersion = MPEG1;
+            break;
+        default:
+            return 0;
     }
 
     // get layer, anything other than layer3 is invalid
@@ -113,13 +134,13 @@ int decodeHeader(const uint8_t * bytes, struct Header * pHeader)
             {
                 pHeader->Layer = LAYER3;
 
-                if(pHeader->MpegVersion == MPEG2)
+                if(pHeader->MpegVersion == MPEG1)
                 {
-                    pHeader->SamplesPerFrame = 576;
+                    pHeader->SamplesPerFrame = 1152;
                 }
                 else
                 {
-                    pHeader->SamplesPerFrame = 1152;
+                    pHeader->SamplesPerFrame = 576;
                 }
             }
             break;
@@ -141,7 +162,10 @@ int decodeHeader(const uint8_t * bytes, struct Header * pHeader)
         // technically 0 isn't invalid, but we can't do it atm
         return 0;
     }
-    pHeader->Bitrate = BitRates[pHeader->MpegVersion][pHeader->Layer][pHeader->BitrateIndex];
+
+    // MPEG2.5 uses the same bitrates as MPEG2 so no need to extend BitRates, lets just pick 0/1 based on mpeg 1 or not
+    uint32_t bitrateTableIndex = (pHeader->MpegVersion == MPEG1) ? 0 : 1;
+    pHeader->Bitrate = BitRates[bitrateTableIndex][pHeader->Layer][pHeader->BitrateIndex];
     if (pHeader->Bitrate == 0)
         return 0;
 
