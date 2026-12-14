@@ -8,18 +8,18 @@ class synthesisfilterv2
 protected:
 
     // these only need to be initialized once
-    static const float dctEvenEven8[8][8]; /* DCT matrix         */
-    static const float dctEvenOdd8[8][8];
-    static const float B16[16][16]; /* B = G * DCT * H    */
-    static const float D[512];
+    alignas(16) static const float dctEvenEven8[8][8]; /* DCT matrix         */
+    alignas(16) static const float dctEvenOdd8[8][8];
+    alignas(16) static const float B16[16][16]; /* B = G * DCT * H    */
+    alignas(16) static const float D[512];
 
     // at some point we should remove this and turn it into a static predefined table
     // its basically just D reorganized
-    static float deinterleavedPolyphaseWindowD[32][16];
+    alignas(16) static float deinterleavedPolyphaseWindowD[32][16];
     static void createDeinterleavedPolyphaseWindowD();
 
     // this is the real per-instance data
-    float V[16][64];
+    alignas(16) float V[16][64];
     int vSlot;
 
     void IDCT(float *in, float *out);

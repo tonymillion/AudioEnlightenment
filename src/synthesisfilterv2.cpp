@@ -6,7 +6,7 @@
 #include <math.h>
 
 // yep in the ISO Spec this table is literally called "D"
-const float synthesisfilterv2::D[512] =
+alignas(16) const float synthesisfilterv2::D[512] =
 {
     0.000000000f, -0.000015259f, -0.000015259f, -0.000015259f,  -0.000015259f, -0.000015259f, -0.000015259f, -0.000030518f,
     -0.000030518f, -0.000030518f, -0.000030518f, -0.000045776f, -0.000045776f, -0.000061035f, -0.000061035f, -0.000076294f,
@@ -89,7 +89,7 @@ const float synthesisfilterv2::D[512] =
     0.000030518f,  0.000030518f,  0.000015259f,  0.000015259f,   0.000015259f,  0.000015259f,  0.000015259f,  0.000015259f
 };
 
-const float synthesisfilterv2::dctEvenEven8[8][8] =
+alignas(16) const float synthesisfilterv2::dctEvenEven8[8][8] =
 {
     {  1.000000000f,   1.000000000f,   1.000000000f,   1.000000000f,   1.000000000f,   1.000000000f,   1.000000000f,   1.000000000f},
     {  0.980785280f,   0.831469612f,   0.555570233f,   0.195090322f,  -0.195090322f,  -0.555570233f,  -0.831469612f,  -0.980785280f},
@@ -101,7 +101,7 @@ const float synthesisfilterv2::dctEvenEven8[8][8] =
     {  0.195090322f,  -0.555570233f,   0.831469612f,  -0.980785280f,   0.980785280f,  -0.831469612f,   0.555570233f,  -0.195090322f},
 };
 
-const float synthesisfilterv2::dctEvenOdd8[8][8] =
+alignas(16) const float synthesisfilterv2::dctEvenOdd8[8][8] =
 {
     {  0.995184727f,   0.956940336f,   0.881921264f,   0.773010453f,   0.634393284f,   0.471396737f,   0.290284677f,   0.098017140f},
     {  0.956940336f,   0.634393284f,   0.098017140f,  -0.471396737f,  -0.881921264f,  -0.995184727f,  -0.773010453f,  -0.290284677f},
@@ -113,7 +113,7 @@ const float synthesisfilterv2::dctEvenOdd8[8][8] =
     {  0.098017140f,  -0.290284677f,   0.471396737f,  -0.634393284f,   0.773010453f,  -0.881921264f,   0.956940336f,  -0.995184727f},
 };
 
-const float synthesisfilterv2::B16[16][16] =
+alignas(16) const float synthesisfilterv2::B16[16][16] =
 {
     {  0.998795456f,   0.989176510f,   0.970031253f,   0.941544065f,   0.903989293f,   0.857728610f,   0.803207531f,   0.740951125f,   0.671558955f,   0.595699304f,   0.514102744f,   0.427555093f,   0.336889853f,   0.242980180f,   0.146730474f,   0.049067674f},
     {  0.989176510f,   0.903989293f,   0.740951125f,   0.514102744f,   0.242980180f,  -0.049067674f,  -0.336889853f,  -0.595699304f,  -0.803207531f,  -0.941544065f,  -0.998795456f,  -0.970031253f,  -0.857728610f,  -0.671558955f,  -0.427555093f,  -0.146730474f},
@@ -133,7 +133,7 @@ const float synthesisfilterv2::B16[16][16] =
     {  0.049067674f,  -0.146730474f,   0.242980180f,  -0.336889853f,   0.427555093f,  -0.514102744f,   0.595699304f,  -0.671558955f,   0.740951125f,  -0.803207531f,   0.857728610f,  -0.903989293f,   0.941544065f,  -0.970031253f,   0.989176510f,  -0.998795456f},
 };
 
-float synthesisfilterv2::deinterleavedPolyphaseWindowD[32][16];
+alignas(16) float synthesisfilterv2::deinterleavedPolyphaseWindowD[32][16];
 
 #define PI      (3.1415926535897932384626433832795f)
 
@@ -162,7 +162,6 @@ void synthesisfilterv2::Reset(void)
     vSlot = 1;
 }
 
-
 bool synthesisfilterv2::PerformSynthesis(float *InputFreq, float *ToHere, int step)
 {
     /* We have 18 time-vectors of 32 subband magnitudes each. For every
@@ -179,16 +178,15 @@ bool synthesisfilterv2::PerformSynthesis(float *InputFreq, float *ToHere, int st
 
 void synthesisfilterv2::IDCT(float *input, float *out)
 {
-    float odd[16];
-    float t[32];
+    alignas(16) float odd[16];
+    alignas(16) float t[32];
+    alignas(16) float even[16], ee[8], eo[8];
 
     float s1, s2;
 
     int i;
     int offset1 = 0;
     int offset = 0;
-
-    float even[16], ee[8], eo[8];
 
     /* input butterflies - level 1 */
     /* 32 adds */
