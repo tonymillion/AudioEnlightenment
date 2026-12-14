@@ -7,12 +7,13 @@
 #include "layer3decoder.h"
 #include "huffman.h"
 
-#define PI      (3.1415926535897932384626433832795f)
-#define PI12    (0.2617993877991494365385536152732f)
-#define PI18    (0.17453292519943295769236907684886f)
-#define PI36    (0.0872664625997164788461845384244f)
+#define PI      (3.1415926535897932384626433832795)
+#define PI12    (0.2617993877991494365385536152732)
+#define PI18    (0.17453292519943295769236907684886)
+#define PI36    (0.0872664625997164788461845384244)
 
-#define SQRT2   (1.4142135623730950488016887242097f)
+#define SQRT2   (1.4142135623730950488016887242097)
+#define INV_SQRT2 (0.7071067811865475244016887242097f)
 
 typedef struct _SBI_
 {
@@ -119,10 +120,10 @@ float layer3decoder::PowerTableMinus2[64];
 float layer3decoder::PowerTableMinus05[64];
 float layer3decoder::GainTable[256];
 float layer3decoder::TanPi12Table[16];
-float layer3decoder::Cs[8];
-float layer3decoder::Ca[8];
-float layer3decoder::IMDCT9x8Table[72];
-float layer3decoder::IMDCTwin[4][36];
+alignas(16) float layer3decoder::Cs[8];
+alignas(16) float layer3decoder::Ca[8];
+alignas(16) float layer3decoder::IMDCT9x8Table[72];
+alignas(16) float layer3decoder::IMDCTwin[4][36];
 float layer3decoder::Pow43Table[8207];
 
 void layer3decoder::InitTables()
@@ -1004,8 +1005,8 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
                 if(MS_Stereo)
                 {
                     // MSStereo mode. we have to undo it...
-                    xrr[0][index] = (temp + xrr[1][index]) / SQRT2;
-                    xrr[1][index] = (temp - xrr[1][index]) / SQRT2;
+                    xrr[0][index] = (temp + xrr[1][index]) * INV_SQRT2;
+                    xrr[1][index] = (temp - xrr[1][index]) * INV_SQRT2;
                 }
             }
             else
@@ -1030,8 +1031,8 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
         for(index=0; index<576; index++)
         {
             float temp = xrr[0][index];
-            xrr[0][index] = (temp + xrr[1][index]) / SQRT2;
-            xrr[1][index] = (temp - xrr[1][index]) / SQRT2;
+            xrr[0][index] = (temp + xrr[1][index]) * INV_SQRT2;
+            xrr[1][index] = (temp - xrr[1][index]) * INV_SQRT2;
         }
     }
 }
@@ -1096,13 +1097,13 @@ void layer3decoder::FreqencyInverse(uint32_t ch)
 
 void layer3decoder::IMDCT(float *in, float *out, uint32_t block_type)
 {
+    alignas(16) float tmp[18];
+    float sum;
+    float sum2;
+    float save;
+
     if(block_type == 2)
     {
-        float   tmp[18];
-        float   sum;
-        float save;
-        float   pp1;
-
         uint32_t        six_i = 6;
         uint32_t        window;
 
@@ -1122,19 +1123,19 @@ void layer3decoder::IMDCT(float *in, float *out, uint32_t block_type)
             in[15+window] += in[9+window];
             in[9+window]  += in[3+window];
 
-            pp1 = in[6+window] * ShortTwiddles[0];
+            sum2 = in[6+window] * ShortTwiddles[0];
             sum = in[window]   + in[12+window] * ShortTwiddles[1];
 
             tmp[1] = in[window] - in[12+window];
-            tmp[0] = sum + pp1;
-            tmp[2] = sum - pp1;
+            tmp[0] = sum + sum2;
+            tmp[2] = sum - sum2;
 
-            pp1 = in[9+window] * ShortTwiddles[0];
+            sum2 = in[9+window] * ShortTwiddles[0];
             sum = in[3+window] + in[15+window] * ShortTwiddles[1];
 
             tmp[4] = in[3+window] - in[15+window];
-            tmp[5] = sum + pp1;
-            tmp[3] = sum - pp1;
+            tmp[5] = sum + sum2;
+            tmp[3] = sum - sum2;
 
             tmp[3] *= ShortTwiddles[2];
             tmp[4] *= ShortTwiddles[3];
@@ -1194,12 +1195,7 @@ void layer3decoder::IMDCT(float *in, float *out, uint32_t block_type)
     }
     else
     {
-        float   tmp[18];
-
         uint32_t i, j;
-        float sum;
-        float sum2;
-        float save;
 
         in[17] += in[16];
         in[16] += in[15];
@@ -1379,6 +1375,263 @@ void layer3decoder::reset(void)
     }
 }
 
+void layer3decoder::IMDCTv2(const float * __restrict in, float * __restrict out, uint32_t block_type)
+{
+    alignas(16) float x[18];
+    alignas(16) float tmp[18];
+    float sum;
+    float sum2;
+    float save;
+
+    for (int i = 0; i < 18; i++)
+    {
+        x[i] = in[i];
+    }
+
+    if (block_type == 2)
+    {
+        uint32_t six_i = 6;
+
+        for (int i = 0; i < 36; i++)
+        {
+            out[i] = 0.0f;
+        }
+
+        for (uint32_t window = 0; window < 3; window++)
+        {
+            x[15 + window] += x[12 + window];
+            x[12 + window] += x[9 + window];
+            x[9 + window]  += x[6 + window];
+            x[6 + window]  += x[3 + window];
+            x[3 + window]  += x[window];
+
+            x[15 + window] += x[9 + window];
+            x[9 + window]  += x[3 + window];
+
+            sum2 = x[6 + window] * ShortTwiddles[0];
+            sum  = x[window]     + x[12 + window] * ShortTwiddles[1];
+
+            tmp[1] = x[window] - x[12 + window];
+            tmp[0] = sum + sum2;
+            tmp[2] = sum - sum2;
+
+            sum2 = x[9 + window] * ShortTwiddles[0];
+            sum  = x[3 + window] + x[15 + window] * ShortTwiddles[1];
+
+            tmp[4] = x[3 + window] - x[15 + window];
+            tmp[5] = sum + sum2;
+            tmp[3] = sum - sum2;
+
+            tmp[3] *= ShortTwiddles[2];
+            tmp[4] *= ShortTwiddles[3];
+            tmp[5] *= ShortTwiddles[4];
+
+            save = tmp[0];
+            tmp[0] += tmp[5];
+            tmp[5]  = save - tmp[5];
+
+            save = tmp[1];
+            tmp[1] += tmp[4];
+            tmp[4]  = save - tmp[4];
+
+            save = tmp[2];
+            tmp[2] += tmp[3];
+            tmp[3]  = save - tmp[3];
+
+            tmp[0] *= ShortTwiddles[5];
+            tmp[1] *= ShortTwiddles[6];
+            tmp[2] *= ShortTwiddles[7];
+            tmp[3] *= ShortTwiddles[8];
+            tmp[4] *= ShortTwiddles[9];
+            tmp[5] *= ShortTwiddles[10];
+
+            tmp[6]  = -tmp[2] * ShortTwiddles[15];
+            tmp[7]  = -tmp[1] * ShortTwiddles[13];
+            tmp[8]  = -tmp[0] * ShortTwiddles[11];
+            tmp[9]  = -tmp[0] * ShortTwiddles[12];
+            tmp[10] = -tmp[1] * ShortTwiddles[14];
+            tmp[11] = -tmp[2] * ShortTwiddles[16];
+
+            tmp[0]  =  tmp[3];
+            tmp[1]  =  tmp[4] * ShortTwiddles[17];
+            tmp[2]  =  tmp[5] * ShortTwiddles[18];
+
+            tmp[3]  = -tmp[5] * ShortTwiddles[19];
+            tmp[4]  = -tmp[4] * ShortTwiddles[20];
+            tmp[5]  = -tmp[0] * ShortTwiddles[21];
+
+            tmp[0] *= ShortTwiddles[22];
+
+            out[six_i]      += tmp[0];
+            out[six_i + 1]  += tmp[1];
+            out[six_i + 2]  += tmp[2];
+            out[six_i + 3]  += tmp[3];
+            out[six_i + 4]  += tmp[4];
+            out[six_i + 5]  += tmp[5];
+            out[six_i + 6]  += tmp[6];
+            out[six_i + 7]  += tmp[7];
+            out[six_i + 8]  += tmp[8];
+            out[six_i + 9]  += tmp[9];
+            out[six_i + 10] += tmp[10];
+            out[six_i + 11] += tmp[11];
+
+            six_i += 6;
+        }
+    }
+    else
+    {
+        x[17] += x[16];
+        x[16] += x[15];
+        x[15] += x[14];
+        x[14] += x[13];
+        x[13] += x[12];
+        x[12] += x[11];
+        x[11] += x[10];
+        x[10] += x[9];
+        x[9]  += x[8];
+        x[8]  += x[7];
+        x[7]  += x[6];
+        x[6]  += x[5];
+        x[5]  += x[4];
+        x[4]  += x[3];
+        x[3]  += x[2];
+        x[2]  += x[1];
+        x[1]  += x[0];
+
+        x[17] += x[15];
+        x[15] += x[13];
+        x[13] += x[11];
+        x[11] += x[9];
+        x[9]  += x[7];
+        x[7]  += x[5];
+        x[5]  += x[3];
+        x[3]  += x[1];
+
+        uint32_t j = 0;
+        uint32_t i = 0;
+        int b = 9;
+        do
+        {
+            sum  = x[0];
+            sum2 = x[1];
+
+            sum  += x[2]  * IMDCT9x8Table[j];
+            sum2 += x[3]  * IMDCT9x8Table[j];
+            sum  += x[4]  * IMDCT9x8Table[j + 1];
+            sum2 += x[5]  * IMDCT9x8Table[j + 1];
+            sum  += x[6]  * IMDCT9x8Table[j + 2];
+            sum2 += x[7]  * IMDCT9x8Table[j + 2];
+            sum  += x[8]  * IMDCT9x8Table[j + 3];
+            sum2 += x[9]  * IMDCT9x8Table[j + 3];
+            sum  += x[10] * IMDCT9x8Table[j + 4];
+            sum2 += x[11] * IMDCT9x8Table[j + 4];
+            sum  += x[12] * IMDCT9x8Table[j + 5];
+            sum2 += x[13] * IMDCT9x8Table[j + 5];
+            sum  += x[14] * IMDCT9x8Table[j + 6];
+            sum2 += x[15] * IMDCT9x8Table[j + 6];
+            sum  += x[16] * IMDCT9x8Table[j + 7];
+            sum2 += x[17] * IMDCT9x8Table[j + 7];
+
+            tmp[i]      = sum;
+            tmp[17 - i] = sum2;
+
+            j += 8;
+            i++;
+        } while (--b);
+
+        tmp[9]  *= NormalTwiddles[0];
+        tmp[10] *= NormalTwiddles[1];
+        tmp[11] *= NormalTwiddles[2];
+        tmp[12] *= NormalTwiddles[3];
+        tmp[13] *= NormalTwiddles[4];
+        tmp[14] *= NormalTwiddles[5];
+        tmp[15] *= NormalTwiddles[6];
+        tmp[16] *= NormalTwiddles[7];
+        tmp[17] *= NormalTwiddles[8];
+
+        for (i = 0; i < 9; i++)
+        {
+            save         = tmp[i];
+            tmp[i]      += tmp[17 - i];
+            tmp[17 - i]  = save - tmp[17 - i];
+        }
+
+        tmp[0]  *= NormalTwiddles[9];
+        tmp[1]  *= NormalTwiddles[10];
+        tmp[2]  *= NormalTwiddles[11];
+        tmp[3]  *= NormalTwiddles[12];
+        tmp[4]  *= NormalTwiddles[13];
+        tmp[5]  *= NormalTwiddles[14];
+        tmp[6]  *= NormalTwiddles[15];
+        tmp[7]  *= NormalTwiddles[16];
+        tmp[8]  *= NormalTwiddles[17];
+        tmp[9]  *= NormalTwiddles[18];
+        tmp[10] *= NormalTwiddles[19];
+        tmp[11] *= NormalTwiddles[20];
+        tmp[12] *= NormalTwiddles[21];
+        tmp[13] *= NormalTwiddles[22];
+        tmp[14] *= NormalTwiddles[23];
+        tmp[15] *= NormalTwiddles[24];
+        tmp[16] *= NormalTwiddles[25];
+        tmp[17] *= NormalTwiddles[26];
+
+        for (i = 0; i < 9; i++)
+        {
+            out[i]      = -tmp[i + 9] * IMDCTwin[block_type][i];
+            out[i + 9]  =  tmp[17 - i] * IMDCTwin[block_type][i + 9];
+            out[i + 18] =  tmp[8 - i]  * IMDCTwin[block_type][i + 18];
+            out[i + 27] =  tmp[i]      * IMDCTwin[block_type][i + 27];
+        }
+    }
+}
+
+void layer3decoder::Hybridv2(uint32_t ch, const float * __restrict xfrom, float * __restrict xto, uint32_t blocktype, uint32_t windowswitching, uint32_t mixedblock)
+{
+    alignas(16) float rawout[36];
+    const bool isShortBlock = (windowswitching && (blocktype == BLOCKTYPE_3WIN));
+    const uint32_t nonZero  = m_NonZero[ch];
+    uint32_t sb18 = 0;
+
+    for (uint32_t sb = 0; sb < 32; sb++, sb18 += 18)
+    {
+        const float * __restrict subIn = &xfrom[sb18];
+        float * __restrict subPrev     = &prevblck[ch][sb18];
+
+        bool allZero = (!isShortBlock && (sb18 >= nonZero));
+        if (!allZero)
+        {
+            allZero = true;
+            for (uint32_t k = 0; k < 18; k++)
+            {
+                if (subIn[k] != 0.0f)
+                {
+                    allZero = false;
+                    break;
+                }
+            }
+        }
+
+        if (allZero)
+        {
+            for (uint32_t k = 0; k < 18; k++)
+            {
+                xto[sb + k * 32] = subPrev[k];
+                subPrev[k]       = 0.0f;
+            }
+            continue;
+        }
+
+        uint32_t bt = (windowswitching && mixedblock && (sb18 < 36)) ? 0 : blocktype;
+        IMDCTv2(subIn, rawout, bt);
+
+        for (uint32_t k = 0; k < 18; k++)
+        {
+            xto[sb + k * 32] = rawout[k] + subPrev[k];
+            subPrev[k]       = rawout[18 + k];
+        }
+    }
+}
+
 uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
 {
     uint32_t ch, gr;
@@ -1430,7 +1683,7 @@ uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
         for(ch = 0; ch<m_Channels; ch++)
         {
             AntiAlias(ch, gr, frame.si);
-            Hybrid(ch, xrr[ch], xir[ch], frame.si.grinf[gr][ch].BlockType, frame.si.grinf[gr][ch].WindowSwitchingFlag, frame.si.grinf[gr][ch].MixedBlockFlag);
+            Hybridv2(ch, xrr[ch], xir[ch], frame.si.grinf[gr][ch].BlockType, frame.si.grinf[gr][ch].WindowSwitchingFlag, frame.si.grinf[gr][ch].MixedBlockFlag);
             FreqencyInverse(ch);
         }
 
