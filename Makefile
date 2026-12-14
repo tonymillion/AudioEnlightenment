@@ -13,7 +13,10 @@ CORE_SRCS := \
 	src/maindatabuffer.cpp \
 	src/mpegaudioframeextractor.cpp \
 	src/sideinfo.cpp \
-	src/synthesisfilterv2.cpp
+	src/synthesisfilter.cpp \
+	src/synthesisfilterv2.cpp \
+	src/synthesisfilterSIMD.cpp \
+	src/synthesistables.cpp
 
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(CORE_SRCS))
 CORE_DEPS := $(CORE_OBJS:.o=.d)

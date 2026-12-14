@@ -6,7 +6,11 @@
 #include "baseaudiolayerdecoder.h"
 
 #include "sideinfo.h"
+
+
+#include "synthesisfilter.h"
 #include "synthesisfilterv2.h"
+#include "synthesisfilterSIMD.h"
 
 class layer3decoder : public baseaudiolayerdecoder
 {
@@ -50,7 +54,9 @@ protected:
 
     bitstream br;
 
-    synthesisfilterv2 filter[2];
+    synthesisfilter filter[2];
+    //synthesisfilterv2 filter[2];
+    //synthesisfilterSIMD filter[2];
 
     void DecodeScaleFactorsMPEG1(const SideInfo & si, int ch, int gr);
     void DecodeScaleFactorsMPEG2(const SideInfo & si, int ch, int gr);

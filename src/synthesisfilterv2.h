@@ -6,13 +6,6 @@
 class synthesisfilterv2
 {
 protected:
-
-    // these only need to be initialized once
-    alignas(16) static const float dctEvenEven8[8][8]; /* DCT matrix         */
-    alignas(16) static const float dctEvenOdd8[8][8];
-    alignas(16) static const float B16[16][16]; /* B = G * DCT * H    */
-    alignas(16) static const float D[512];
-
     // at some point we should remove this and turn it into a static predefined table
     // its basically just D reorganized
     alignas(16) static float deinterleavedPolyphaseWindowD[32][16];
