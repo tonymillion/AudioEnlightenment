@@ -22,8 +22,8 @@ protected:
     alignas(16) float V[16][64];
     int vSlot;
 
-    void IDCT(float *in, float *out);
-    void Window(float *S, int step);
+    void IDCT(float * __restrict input, float * __restrict out);
+    void Window(float * __restrict S, int step);
 
 
 public:

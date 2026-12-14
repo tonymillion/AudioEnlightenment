@@ -176,7 +176,7 @@ bool synthesisfilterv2::PerformSynthesis(float *InputFreq, float *ToHere, int st
     return true;
 }
 
-void synthesisfilterv2::IDCT(float *input, float *out)
+void synthesisfilterv2::IDCT(float * __restrict input, float * __restrict out)
 {
     alignas(16) float odd[16];
     alignas(16) float t[32];
@@ -250,7 +250,6 @@ void synthesisfilterv2::IDCT(float *input, float *out)
     /* multiply the even_even vector (ee) with the ee matrix (A8) */
     /* multiply the even_odd vector (eo) with the eo matrix (B8) */
     /* 128 muls, 128 adds */
-
     for(i=0; i<8; i++)
     {
         // omg this is so SSEable
@@ -318,7 +317,7 @@ void synthesisfilterv2::IDCT(float *input, float *out)
     out[16] = 0.0;
 }
 
-void synthesisfilterv2::Window(float *S, int step)
+void synthesisfilterv2::Window(float * __restrict S, int step)
 {
     const float *s0  = V[(vSlot + 0)  & 0x0f];
     const float *s1  = V[(vSlot + 1)  & 0x0f] + 32;
@@ -358,8 +357,7 @@ void synthesisfilterv2::Window(float *S, int step)
                   + DT[0xE] * s14[j]
                   + DT[0xF] * s15[j];
 
-        *S = sum;
-        S += step;
+        S[j * step] = sum;
     }
 }
 
