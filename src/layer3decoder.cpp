@@ -544,6 +544,8 @@ bool layer3decoder::ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si)
     uint32_t Region2;
     uint32_t TableNumber;
 
+    bool success = true;
+
     int x, y;
 
     // quick return if we have an empty frame!
@@ -581,7 +583,6 @@ bool layer3decoder::ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si)
         Region2 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[si.grinf[gr][ch].Region0Count + si.grinf[gr][ch].Region1Count + 2];
     }
 
-
     while(index < (si.grinf[gr][ch].BigValues * 2))
     {
         if(index < Region1)
@@ -598,7 +599,13 @@ bool layer3decoder::ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si)
         }
 
         if(!HuffmanDecode2(TableNumber, &x, &y, br))
-            return false;
+        {
+            // we failed to decode :( so what we are going to do is emit a silent frame rather than
+            // process potentially corrupt data
+            success = false;
+            index=0;
+            goto quick_return;
+        }
 
         is[ch][index++] = x;
         is[ch][index++] = y;
@@ -634,7 +641,11 @@ bool layer3decoder::ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si)
         while ((index <= 572) && (br.getBitOffset() < Part23End))
         {
             if (!HuffmanDecode4_33(&is[ch][index], &is[ch][index + 1], &is[ch][index + 2], &is[ch][index + 3], br))
-                return false;
+            {
+                success = false;
+                index=0;
+                goto quick_return;
+            }
 
             index += 4;
         }
@@ -644,21 +655,25 @@ bool layer3decoder::ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si)
         while ((index <= 572) && (br.getBitOffset() < Part23End))
         {
             if (!HuffmanDecode4_32(&is[ch][index], &is[ch][index + 1], &is[ch][index + 2], &is[ch][index + 3], br))
-                return false;
+            {
+                success = false;
+                index=0;
+                goto quick_return;
+            }
 
             index += 4;
         }
     }
 
+quick_return:
     m_NonZero[ch] = index;
-
 
     for(; index < 576; index++)
     {
         is[ch][index] = 0;
     }
 
-    return true;
+    return success;
 }
 
 inline float layer3decoder::dequantizeBin(float txr, int sample)
