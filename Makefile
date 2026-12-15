@@ -16,7 +16,8 @@ CORE_SRCS := \
 	src/synthesisfilter.cpp \
 	src/synthesisfilterv2.cpp \
 	src/synthesisfilterSIMD.cpp \
-	src/synthesistables.cpp
+	src/synthesistables.cpp \
+	src/xingheader.cpp
 
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(CORE_SRCS))
 CORE_DEPS := $(CORE_OBJS:.o=.d)

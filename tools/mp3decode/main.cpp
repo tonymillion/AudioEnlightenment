@@ -8,6 +8,23 @@
 
 #include "layer3decoder.h"
 #include "mpegaudioframeextractor.h"
+#include "xingheader.h"
+
+static const char *vbrMethodName(uint8_t method)
+{
+    switch (method)
+    {
+        case 1:  return "CBR";
+        case 2:  return "ABR";
+        case 3:  return "VBR-old (rh)";
+        case 4:  return "VBR-new (mtrh)";
+        case 5:  return "VBR-mt";
+        case 6:  return "VBR (full)";
+        case 8:  return "CBR (2-pass)";
+        case 9:  return "ABR (2-pass)";
+        default: return "Unknown";
+    }
+}
 
 static void writeWavHeader(FILE *fp, uint32_t sampleRate, uint16_t channels, uint32_t totalSampleFrames)
 {
@@ -62,6 +79,7 @@ int main(int argc, char **argv)
     MpegAudioFrameExtractor extractor;
     layer3decoder l3Decoder;
     baseaudiolayerdecoder *decoder = nullptr;
+    XingHeader  xingHeader;
 
     uint8_t streamBuf[16384];
     uint32_t bufferedBytes = 0;
@@ -104,8 +122,49 @@ int main(int argc, char **argv)
                 break;
             }
 
-            if (res.status == SyncStatus_Xing || res.status == SyncStatus_NotEnoughBRV)
+            if (res.status == SyncStatus_Xing)
+            {
+                // I dont know if this is even necessary
+                if(extractor.hasXingData())
+                {
+                    if(decodeXingHeader(extractor.getXingData(), extractor.getXingDataSize(), &xingHeader))
+                    {
+                        // print the Xing header data
+                        printf("%s Header Found!\n", xingHeader.isVBR ? "Xing (VBR)" : "Info (CBR/ABR)");
+                        if (xingHeader.hasFrames)
+                            printf("  Frames:       %u\n", xingHeader.Frames);
+                        if (xingHeader.hasBytes)
+                            printf("  Bytes:        %u\n", xingHeader.Bytes);
+                        if (xingHeader.hasTOC)
+                            printf("  TOC:          present\n");
+                        if (xingHeader.hasQuality)
+                            printf("  Quality:      %u\n", xingHeader.Quality);
+
+                        if (xingHeader.hasLAMEHeader)
+                        {
+                            const LAMEHeader &lame = xingHeader.lameHeader;
+                            printf("LAME Header Found!\n");
+                            printf("  Encoder:      %s\n", lame.EncoderVersion);
+                            printf("  VBR Method:   %s (%u)\n", vbrMethodName(lame.VBRMethod), lame.VBRMethod);
+                            if (lame.LowpassFilter > 0)
+                                printf("  Lowpass:      %u Hz\n", lame.LowpassFilter);
+                            printf("  Delay/Pad:    %u / %u samples\n", lame.EncoderDelay, lame.EncoderPadding);
+                            if (lame.PeakSignalAmplitude > 0.0f)
+                                printf("  Peak Amp:     %.6f\n", lame.PeakSignalAmplitude);
+                            if (lame.MusicLength > 0)
+                                printf("  Music Bytes:  %u\n", lame.MusicLength);
+                        }
+                     }
+                }
                 continue;
+            }
+            if(res.status == SyncStatus_NotEnoughBRV)
+            {
+                // the Frame had a maindatabegin that tried to step back more than what we had
+                // in the BitReservoir, so we should just keep going so that we fill the reservoir
+                // in a well formatted stream this can only happen when seeking within the file
+                continue;
+            }
 
             if (res.status == SyncStatus_Success)
             {

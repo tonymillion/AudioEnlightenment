@@ -8,7 +8,7 @@
 #include "frame.h"
 #include "maindatabuffer.h"
 
-#define MAX_XING_DATA_SIZE      (2048)
+#define MAX_XING_DATA_SIZE      (256)
 #define MAX_MPEG_FRAME_SIZE     (1729)
 #define GUARD_BUFFER_SIZE       (38)    // 4 (header) + 2 (CRC) + 32 (max MPEG-1 stereo SideInfo)
 #define MIN_MPEG_DATA_SIZE      ((MAX_MPEG_FRAME_SIZE * 2) + GUARD_BUFFER_SIZE)
