@@ -66,8 +66,9 @@ protected:
     void Stereo(uint32_t gr, const SideInfo & si);
 
     void AntiAlias(uint32_t ch, uint32_t gr, const SideInfo & si);
-    void FreqencyInverse(uint32_t ch);
 
+    void FreqencyInverse(uint32_t ch);
+    void FreqencyInversev2(uint32_t ch);
 
     void IMDCT(float *in, float *out, uint32_t block_type);
     void Hybrid(uint32_t ch, float *xfrom, float *xto, uint32_t blocktype, uint32_t windowswitching, uint32_t mixedblock);

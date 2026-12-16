@@ -1095,6 +1095,18 @@ void layer3decoder::FreqencyInverse(uint32_t ch)
     }
 }
 
+void layer3decoder::FreqencyInversev2(uint32_t ch)
+{
+    for (uint32_t offset = 32; offset < 576; offset += 64)
+    {
+        float *row = &xir[ch][offset];
+        for (uint32_t sb = 1; sb < 32; sb += 2)
+        {
+            row[sb] = -row[sb];
+        }
+    }
+}
+
 void layer3decoder::IMDCT(float *in, float *out, uint32_t block_type)
 {
     alignas(16) float tmp[18];
@@ -1689,7 +1701,7 @@ uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
         {
             AntiAlias(ch, gr, frame.si);
             Hybridv2(ch, xrr[ch], xir[ch], frame.si.grinf[gr][ch].BlockType, frame.si.grinf[gr][ch].WindowSwitchingFlag, frame.si.grinf[gr][ch].MixedBlockFlag);
-            FreqencyInverse(ch);
+            FreqencyInversev2(ch);
         }
 
         if(m_Channels == 1)
