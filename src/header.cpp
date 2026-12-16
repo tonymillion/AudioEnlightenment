@@ -131,19 +131,24 @@ int decodeHeader(const uint8_t * bytes, struct Header * pHeader)
     switch(layer)
     {
         case 1:
-            {
-                pHeader->Layer = LAYER3;
-
-                if(pHeader->MpegVersion == MPEG1)
-                {
-                    pHeader->SamplesPerFrame = 1152;
-                }
-                else
-                {
-                    pHeader->SamplesPerFrame = 576;
-                }
-            }
+            pHeader->Layer = LAYER3;
+            pHeader->SamplesPerFrame = (pHeader->MpegVersion == MPEG1) ? 1152 : 576;
             break;
+
+        case 2:
+            if (pHeader->MpegVersion == MPEG25)
+                return 0;
+            pHeader->Layer = LAYER2;
+            pHeader->SamplesPerFrame = 1152;
+            break;
+
+        case 3:
+            if (pHeader->MpegVersion == MPEG25)
+                return 0;
+            pHeader->Layer = LAYER1;
+            pHeader->SamplesPerFrame = 384;
+            break;
+
         default:
             return 0;
     }
@@ -179,6 +184,7 @@ int decodeHeader(const uint8_t * bytes, struct Header * pHeader)
     pHeader->SampleRate = SampleRates[pHeader->MpegVersion][pHeader->SampleRateIndex];
 
     // this bit means there is an extra byte on the end of the frame (you'll see later)
+    // Or in Layer1 it means an extra 4 bytes :o
     pHeader->PaddingBit = bs.get1bit();
 
     // lame copyright bit....
@@ -186,7 +192,7 @@ int decodeHeader(const uint8_t * bytes, struct Header * pHeader)
 
     pHeader->Mode           = bs.getbits(2);
     pHeader->Mode_Extension = bs.getbits(2);
-    if (pHeader->Mode != MODE_JOINT_STEREO)
+    if(pHeader->Mode != MODE_JOINT_STEREO)
         pHeader->Mode_Extension = 0;
 
     if(pHeader->Mode == MODE_MONO)
@@ -209,34 +215,40 @@ int decodeHeader(const uint8_t * bytes, struct Header * pHeader)
         //DLog("Holy crap this track has emphasis!!!\n");
     }
 
-    //TODO: load value from sideinfo thing
-    if(pHeader->MpegVersion == MPEG1)
+    if(pHeader->Layer == LAYER3)
     {
-        if(pHeader->Channels==1)
-            pHeader->SideInfoSize = 17;
+        if(pHeader->MpegVersion == MPEG1)
+        {
+            if(pHeader->Channels == 1)
+                pHeader->SideInfoSize = 17;
+            else
+                pHeader->SideInfoSize = 32;
+        }
         else
-            pHeader->SideInfoSize = 32;
+        {
+            if(pHeader->Channels == 1)
+                pHeader->SideInfoSize = 9;
+            else
+                pHeader->SideInfoSize = 17;
+        }
+
+        uint32_t base = (pHeader->MpegVersion == MPEG1) ? 144 : 72;
+        pHeader->TotalFrameSize = ((base * pHeader->Bitrate) / pHeader->SampleRate) + pHeader->PaddingBit;
     }
-    else
+    else if(pHeader->Layer == LAYER2)
     {
-        if(pHeader->Channels==1)
-            pHeader->SideInfoSize = 9;
-        else
-            pHeader->SideInfoSize = 17;
+        pHeader->SideInfoSize = 0;
+        pHeader->TotalFrameSize = ((144 * pHeader->Bitrate) / pHeader->SampleRate) + pHeader->PaddingBit;
+    }
+    else // LAYER1
+    {
+        pHeader->SideInfoSize = 0;
+        pHeader->TotalFrameSize = (((12 * pHeader->Bitrate) / pHeader->SampleRate) + pHeader->PaddingBit) * 4;
     }
 
-    int base = 144;
-    if(pHeader->MpegVersion != MPEG1)
-        base = 72;
-
-    pHeader->TotalFrameSize = ((base * pHeader->Bitrate) / pHeader->SampleRate);
-    if(pHeader->PaddingBit)
-        pHeader->TotalFrameSize++;
-
-    //TODO: we should do some tests here to make sure TotalFrameSize is in acceptable limits!
-    if(pHeader->TotalFrameSize > 1441)
-        return 0; //(size too big possibly)
-
+    // Max valid frame size is 1729 bytes (Layer II 384 kbps @ 32 kHz + 1 padding byte)
+    if(pHeader->TotalFrameSize > 1729)
+        return 0;
 
     uint32_t headerOverhead = 4;    // for the header
     if(pHeader->CRCPresent)         // if a CRC is present this adds 2 bytes
