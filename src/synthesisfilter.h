@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include "basesynthesisfilter.h"
+
 // NOTE: this is the double precision "reference" synthesis filter
-class synthesisfilter
+class synthesisfilter : public basesynthesisfilter
 {
 protected:
     static double dctEvenEven8[8][8];
@@ -28,7 +30,6 @@ protected:
 public:
     synthesisfilter();
 
-    void Reset(void);
-
-    bool PerformSynthesis(float *InputFreq, float *ToHere, int step);
+    void Reset(void) override;
+    bool PerformSynthesis(float *InputFreq, float *ToHere, int step) override;
 };

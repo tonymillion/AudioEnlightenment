@@ -3,7 +3,9 @@
 
 #pragma once
 
-class synthesisfilterv2
+#include "basesynthesisfilter.h"
+
+class synthesisfilterv2 : public basesynthesisfilter
 {
 protected:
     // at some point we should remove this and turn it into a static predefined table
@@ -22,9 +24,6 @@ protected:
 public:
     synthesisfilterv2();
 
-    void Reset(void);
-
-    bool PerformSynthesis(float *InputFreq, float *ToHere, int step);
-
-    //static void InitTables();
+    void Reset(void) override;
+    bool PerformSynthesis(float *InputFreq, float *ToHere, int step) override;
 };

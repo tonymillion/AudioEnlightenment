@@ -3,7 +3,9 @@
 
 #pragma once
 
-class synthesisfilterSIMD
+#include "basesynthesisfilter.h"
+
+class synthesisfilterSIMD : public basesynthesisfilter
 {
 protected:
     alignas(16) static float dctEvenEven8_T[8][8];
@@ -22,6 +24,6 @@ protected:
 public:
     synthesisfilterSIMD();
 
-    void Reset();
-    bool PerformSynthesis(float * __restrict InputFreq, float * __restrict ToHere, int step);
+    void Reset(void) override;
+    bool PerformSynthesis(float *InputFreq, float *ToHere, int step) override;
 };
