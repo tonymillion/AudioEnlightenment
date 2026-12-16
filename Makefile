@@ -1,9 +1,67 @@
 CXX      ?= clang++
-CXXFLAGS ?= -std=c++11 -O2 -Wall -Wextra -Wpedantic -Isrc
+STD      ?= -std=c++11
+OPT      ?= -O2
+WARN     ?= -Wall -Wextra -Wpedantic
+INCLUDES := -Isrc
+MINIAUDIO_HDR := third_party/miniaudio/miniaudio.h
+MINIAUDIO_INC := -isystem third_party/miniaudio
+
+# Toggle vectorization: make SIMD=1 (default) or make SIMD=0
+SIMD       ?= 1
+# Print vectorization remarks: make VEC_REPORT=1 (or run `make vec-report`)
+VEC_REPORT ?= 0
+
+UNAME_S := $(shell uname -s)
+UNAME_M := $(shell uname -m)
+IS_GCC  := $(findstring g++,$(notdir $(CXX)))
+
+ifeq ($(SIMD),1)
+	SIMD_FLAGS := -DAE_ENABLE_SIMD=1
+	ifneq ($(IS_GCC),)
+		SIMD_FLAGS += -ftree-vectorize
+	else
+		SIMD_FLAGS += -fvectorize -fslp-vectorize
+	endif
+	ifeq ($(UNAME_M),x86_64)
+		SIMD_FLAGS += -march=native
+	else ifeq ($(UNAME_M),arm64)
+		SIMD_FLAGS += -mcpu=native
+	else ifeq ($(UNAME_M),aarch64)
+		SIMD_FLAGS += -mcpu=native
+	endif
+else
+	SIMD_FLAGS := -DAE_ENABLE_SIMD=0
+	ifneq ($(IS_GCC),)
+		SIMD_FLAGS += -fno-tree-vectorize
+	else
+		SIMD_FLAGS += -fno-vectorize -fno-slp-vectorize
+	endif
+endif
+
+ifeq ($(VEC_REPORT),1)
+	ifneq ($(IS_GCC),)
+		VEC_FLAGS := -fopt-info-vec-optimized -fopt-info-vec-missed
+	else
+		VEC_FLAGS := -Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass-analysis=loop-vectorize
+	endif
+else
+	VEC_FLAGS :=
+endif
+
+# Keep $(SIMD_FLAGS) after $(OPT) so -O2/-O3 cannot re-enable vectorization when SIMD=0
+CXXFLAGS ?= $(STD) $(OPT) $(WARN) $(INCLUDES) $(SIMD_FLAGS) $(VEC_FLAGS)
 LDFLAGS  ?= -lm
 
-BUILD_DIR := build
-LIB_NAME  := $(BUILD_DIR)/libaudioenlightenment.a
+# Platform audio/threading flags for miniaudio (mp3play)
+AUDIO_LDFLAGS := -lpthread
+ifeq ($(UNAME_S),Linux)
+	AUDIO_LDFLAGS += -ldl
+endif
+
+BUILD_DIR   := build
+LIB_NAME    := $(BUILD_DIR)/libaudioenlightenment.a
+CONFIG_ID   := simd$(SIMD)_opt$(subst -,,$(OPT))_vec$(VEC_REPORT)
+CONFIG_STAMP := $(BUILD_DIR)/.cfg_$(CONFIG_ID)
 
 CORE_SRCS := \
 	src/bitstream.cpp \
@@ -22,26 +80,72 @@ CORE_SRCS := \
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(CORE_SRCS))
 CORE_DEPS := $(CORE_OBJS:.o=.d)
 
-.PHONY: all lib check mp3decode test clean
+TOOLS := $(BUILD_DIR)/mp3decode $(BUILD_DIR)/mp3play
 
-all: lib
+.DEFAULT_GOAL := help
+.PHONY: help all lib tools mp3decode mp3play check vec-report test clean
+
+help:
+	@echo "AudioEnlightenment Build Targets:"
+	@echo "  make help        Show this help message (default)"
+	@echo "  make all         Build static library and all CLI tools"
+	@echo "  make lib         Build static library ($(LIB_NAME))"
+	@echo "  make tools       Build all CLI tools ($(TOOLS))"
+	@echo "  make mp3decode   Build WAV decoder CLI ($(BUILD_DIR)/mp3decode)"
+	@echo "  make mp3play     Build miniaudio player CLI ($(BUILD_DIR)/mp3play)"
+	@echo "  make check       Run syntax-only check on core sources"
+	@echo "  make vec-report  Force rebuild with compiler vectorization remarks"
+	@echo "  make test        Build and run test suite (when tests/*.cpp exist)"
+	@echo "  make clean       Remove $(BUILD_DIR)/"
+	@echo ""
+	@echo "Build Options:"
+	@echo "  SIMD=1|0         Enable/disable vectorization (current: SIMD=$(SIMD))"
+	@echo "  OPT=-O2|-O3|-Og  Optimization level (current: OPT=$(OPT))"
+	@echo "  VEC_REPORT=1|0   Print vectorized/missed loops (current: VEC_REPORT=$(VEC_REPORT))"
+	@echo "  CXX=clang++|g++  C++ compiler (current: CXX=$(CXX))"
+	@echo ""
+	@echo "Examples:"
+	@echo "  make all"
+	@echo "  make all SIMD=0"
+	@echo "  make vec-report"
+	@echo "  make mp3play OPT=-O3"
+
+all: lib tools
 
 lib: $(LIB_NAME)
+
+tools: $(TOOLS)
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/%.o: src/%.cpp | $(BUILD_DIR)
+# Rebuilds objects automatically if SIMD, OPT, or VEC_REPORT changes
+$(CONFIG_STAMP): | $(BUILD_DIR)
+	@rm -f $(BUILD_DIR)/.cfg_*
+	@touch $@
+
+$(BUILD_DIR)/%.o: src/%.cpp $(CONFIG_STAMP)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 $(LIB_NAME): $(CORE_OBJS)
 	ar rcs $@ $^
 
-check:
-	$(CXX) -std=c++11 -Wall -Wextra -Wpedantic -Isrc -fsyntax-only $(CORE_SRCS)
+mp3decode: $(BUILD_DIR)/mp3decode
 
-mp3decode: $(LIB_NAME) tools/mp3decode/main.cpp
-	$(CXX) $(CXXFLAGS) tools/mp3decode/main.cpp $(LIB_NAME) $(LDFLAGS) -o $(BUILD_DIR)/mp3decode
+$(BUILD_DIR)/mp3decode: $(LIB_NAME) tools/mp3decode/main.cpp
+	$(CXX) $(CXXFLAGS) tools/mp3decode/main.cpp $(LIB_NAME) $(LDFLAGS) -o $@
+
+mp3play: $(BUILD_DIR)/mp3play
+
+$(BUILD_DIR)/mp3play: $(LIB_NAME) tools/mp3play/mp3play.cpp $(MINIAUDIO_HDR)
+	$(CXX) $(CXXFLAGS) $(MINIAUDIO_INC) tools/mp3play/mp3play.cpp $(LIB_NAME) $(LDFLAGS) $(AUDIO_LDFLAGS) -o $@
+
+check:
+	$(CXX) $(STD) $(WARN) $(INCLUDES) $(SIMD_FLAGS) -fsyntax-only $(CORE_SRCS)
+
+vec-report:
+	@$(MAKE) clean
+	@$(MAKE) lib SIMD=1 VEC_REPORT=1
 
 test: $(LIB_NAME)
 	@if [ -d tests ] && ls tests/*.cpp >/dev/null 2>&1; then \
