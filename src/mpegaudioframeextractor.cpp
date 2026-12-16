@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "crc16.h"
+
 MpegAudioFrameExtractor::MpegAudioFrameExtractor()
 {
     reset();
@@ -100,10 +102,26 @@ SyncResult MpegAudioFrameExtractor::syncNextFrame(Frame &outFrame)
     const uint8_t *pFrameStart = pBuf;
     pBuf += 4;
 
+    // If the Frame has a CRC we need to extract it. Because the CRC uses two bytes of the Header data across
+    // all layers and the layer decoders dont have visibility of the raw bytes, we update the computed CRC here
+    // and store it on the Frame for later verification.
     if (candidateHeader.CRCPresent)
     {
-        // TODO: CRC-16 check
+        // grab the CRC bytes and store them on the frame
+        outFrame.crc = (pBuf[0] << 8) | pBuf[1];
+
+        crc16Reset(&outFrame.computedCRC);
         pBuf += 2;
+
+        // ok the CRC is present, the CRC uses the last two bytes of the header in all layers
+        // so since we have the header bytes here lets pre-load them so that the layer1 and 2 decoders
+        // dont need to worry about the header bytes
+        // This is basically a quick optimization because all layers use the last two bytes of the header data
+        crc16UpdateBytes(&outFrame.computedCRC, pFrameStart + 2, 2);
+    }
+    else
+    {
+        outFrame.crc = 0;
     }
 
     if (candidateHeader.Layer != LAYER3)
@@ -126,6 +144,21 @@ SyncResult MpegAudioFrameExtractor::syncNextFrame(Frame &outFrame)
 
         pBuf += candidateHeader.AudioDataSize;
         return { SyncStatus_Success, (uint32_t)(pBuf - pThisTime) };
+    }
+
+    // For Layer3 we verify the CRC here in the Frame Extractor... we can do this because unlike
+    // Layer1 and Layer2 the Layer3 CRC is based on a specific number of bytes (the SideInfo) and
+    // does not include any of the audio data (which is variable length). So we can verify the CRC
+    // here before we even decode the SideInfo.
+    if (candidateHeader.CRCPresent)
+    {
+        // update the CRC with the SideInfo bytes and verify it matches the CRC from the frame
+        crc16UpdateBytes(&outFrame.computedCRC, pBuf, candidateHeader.SideInfoSize);
+        if (!crc16Verify(outFrame.computedCRC, outFrame.crc))
+        {
+            pBuf = pFrameStart + 1;
+            return { SyncStatus_NotEnoughBRV, (uint32_t)(pBuf - pThisTime) };
+        }
     }
 
     if (!decodeSideInfo(pBuf, candidateHeader, &outFrame.si))

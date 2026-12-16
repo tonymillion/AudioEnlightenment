@@ -19,6 +19,8 @@ struct Frame
 {
     struct Header   header;
     struct SideInfo si;
+    uint16_t        crc;        // CRC from the frame
+    uint16_t        computedCRC;// CRC we calculate along the way
     uint32_t        frameDataSize;
     uint8_t         frameData[MAX_FRAME_DATA_SIZE];
 };

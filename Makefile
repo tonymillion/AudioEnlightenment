@@ -65,6 +65,7 @@ CONFIG_STAMP := $(BUILD_DIR)/.cfg_$(CONFIG_ID)
 
 CORE_SRCS := \
 	src/bitstream.cpp \
+	src/crc16.cpp \
 	src/header.cpp \
 	src/huffman.cpp \
 	src/layer3decoder.cpp \
