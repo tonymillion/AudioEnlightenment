@@ -24,6 +24,6 @@ protected:
 public:
     synthesisfilterv2();
 
-    void Reset(void) override;
-    bool PerformSynthesis(float *InputFreq, float *ToHere, int step) override;
+    void reset(void) override;
+    bool performSynthesis(float *InputFreq, float *ToHere, int step) override;
 };

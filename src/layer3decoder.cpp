@@ -1366,9 +1366,9 @@ void layer3decoder::Hybrid(uint32_t ch, float *xfrom, float *xto, uint32_t block
 void layer3decoder::reset(void)
 {
     if (m_filter[0])
-        m_filter[0]->Reset();
+        m_filter[0]->reset();
     if (m_filter[1])
-        m_filter[1]->Reset();
+        m_filter[1]->reset();
 
     for (uint32_t i=0; i<576; i++)
     {
@@ -1696,7 +1696,7 @@ uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
         {
             for(uint32_t ss=0; ss<576; ss+=32)
             {
-                m_filter[0]->PerformSynthesis(&xir[0][ss], ptohere, 1);
+                m_filter[0]->performSynthesis(&xir[0][ss], ptohere, 1);
                 ptohere+=32;
             }
         }
@@ -1704,8 +1704,8 @@ uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
         {
             for(uint32_t ss=0; ss<576; ss+=32)
             {
-                m_filter[0]->PerformSynthesis(&xir[0][ss], ptohere, 2);
-                m_filter[1]->PerformSynthesis(&xir[1][ss], ptohere+1, 2);
+                m_filter[0]->performSynthesis(&xir[0][ss], ptohere, 2);
+                m_filter[1]->performSynthesis(&xir[1][ss], ptohere+1, 2);
                 ptohere+=64;
             }
         }

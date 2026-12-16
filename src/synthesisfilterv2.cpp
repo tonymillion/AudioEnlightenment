@@ -16,10 +16,10 @@ synthesisfilterv2::synthesisfilterv2()
     }();
     (void)s_tablesInitialized;
 
-    Reset();
+    reset();
 }
 
-void synthesisfilterv2::Reset(void)
+void synthesisfilterv2::reset(void)
 {
     /* assign and clear the subband synthesis V buffer */
     for (int i = 0; i < 16; i++)
@@ -33,7 +33,7 @@ void synthesisfilterv2::Reset(void)
     vSlot = 1;
 }
 
-bool synthesisfilterv2::PerformSynthesis(float *InputFreq, float *ToHere, int step)
+bool synthesisfilterv2::performSynthesis(float *InputFreq, float *ToHere, int step)
 {
     /* We have 18 time-vectors of 32 subband magnitudes each. For every
      vector of 32 magnitudes, the subband synthesis generates 32

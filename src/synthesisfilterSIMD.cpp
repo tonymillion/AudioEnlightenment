@@ -63,10 +63,10 @@ synthesisfilterSIMD::synthesisfilterSIMD()
     }();
     (void)s_tablesInitialized;
 
-    Reset();
+    reset();
 }
 
-void synthesisfilterSIMD::Reset()
+void synthesisfilterSIMD::reset()
 {
     for (int i = 0; i < 16; i++)
     {
@@ -79,7 +79,7 @@ void synthesisfilterSIMD::Reset()
     vSlot = 1;
 }
 
-bool synthesisfilterSIMD::PerformSynthesis(float * __restrict InputFreq, float * __restrict ToHere, int step)
+bool synthesisfilterSIMD::performSynthesis(float * __restrict InputFreq, float * __restrict ToHere, int step)
 {
     vSlot = (vSlot - 1) & 0x0f;
     IDCT(InputFreq, V[vSlot]);
