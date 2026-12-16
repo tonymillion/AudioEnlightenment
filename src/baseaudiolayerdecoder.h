@@ -7,6 +7,10 @@
 #include "frame.h"
 #include "basesynthesisfilter.h"
 
+#define MAX_MPEG_PCM_SAMPLES_PER_CHANNEL    (1152)
+#define MAX_MPEG_CHANNELS                   (2)
+#define MAX_MPEG_PCM_FLOATS                 (MAX_MPEG_PCM_SAMPLES_PER_CHANNEL * MAX_MPEG_CHANNELS)
+
 class baseaudiolayerdecoder
 {
 protected:
@@ -23,7 +27,10 @@ public:
 
     virtual void reset() = 0;
 
-    // Decodes one Frame into interleaved float PCM (toHere).
-    // Returns number of PCM sample frames written (384 for Layer I, 1152 for Layer II/III), or 0 on error.
+    // Decodes one Frame into float PCM (toHere):
+    // 1 channel contiguous (samples floats) when Channels == 1,
+    // 2 channels interleaved (samples * 2 floats) when Channels == 2.
+    // Returns number of PCM sample frames written (384 for Layer I, 576/1152 for Layer II/III), or 0 on error.
+    // the maximum number of samples this will ever produce is MAX_MPEG_PCM_FLOATS (2304)
     virtual uint32_t processFrame(float *toHere, const Frame &frame) = 0;
 };

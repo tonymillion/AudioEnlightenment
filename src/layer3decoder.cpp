@@ -1692,21 +1692,12 @@ uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
             FreqencyInverse(ch);
         }
 
-
         if(m_Channels == 1)
         {
-            float * grStart = ptohere;
-
             for(uint32_t ss=0; ss<576; ss+=32)
             {
-                m_filter[0]->PerformSynthesis(&xir[0][ss], ptohere, 2);
-                ptohere+=64;
-            }
-
-            for (uint32_t offset = 0; offset < 576; offset++)
-            {
-                grStart[1] = grStart[0];
-                grStart+=2;
+                m_filter[0]->PerformSynthesis(&xir[0][ss], ptohere, 1);
+                ptohere+=32;
             }
         }
         else

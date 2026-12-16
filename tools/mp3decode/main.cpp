@@ -90,10 +90,11 @@ int main(int argc, char **argv)
     uint32_t bufferedBytes = 0;
 
     Frame frame;
-    float pcmFloat[1152 * 2];
-    int16_t pcm16[1152 * 2];
+    float pcmFloat[MAX_MPEG_PCM_FLOATS];
+    int16_t pcm16[MAX_MPEG_PCM_FLOATS];
 
     uint32_t sampleRate        = 0;
+    uint16_t channels          = 0;
     uint32_t totalSampleFrames = 0;
     uint32_t decodedFrames     = 0;
     bool done                  = false;
@@ -186,10 +187,12 @@ int main(int argc, char **argv)
                         break;
                     }
                     sampleRate = frame.header.SampleRate;
+                    channels   = (uint16_t)frame.header.Channels;
                 }
 
-                uint32_t samples = decoder->processFrame(pcmFloat, frame);
-                for (uint32_t i = 0; i < samples * 2; i++)
+                uint32_t samples      = decoder->processFrame(pcmFloat, frame);
+                uint32_t totalSamples = samples * channels;
+                for (uint32_t i = 0; i < totalSamples; i++)
                 {
                     float s = pcmFloat[i] * 32767.0f;
                     if (s > 32767.0f)
@@ -199,7 +202,7 @@ int main(int argc, char **argv)
                     pcm16[i] = (int16_t)s;
                 }
 
-                fwrite(pcm16, sizeof(int16_t), samples * 2, outFile);
+                fwrite(pcm16, sizeof(int16_t), totalSamples, outFile);
                 totalSampleFrames += samples;
                 decodedFrames++;
             }
@@ -222,9 +225,9 @@ int main(int argc, char **argv)
         }
     }
 
-    // Patch final WAV header with actual sample rate and total sample count
+    // Patch final WAV header with actual sample rate, channels, and total sample count
     fseek(outFile, 0, SEEK_SET);
-    writeWavHeader(outFile, sampleRate ? sampleRate : 44100, 2, totalSampleFrames);
+    writeWavHeader(outFile, sampleRate ? sampleRate : 44100, channels ? channels : 2, totalSampleFrames);
 
     fclose(outFile);
     fclose(inFile);
