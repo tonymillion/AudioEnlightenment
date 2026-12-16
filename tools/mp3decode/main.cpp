@@ -10,6 +10,8 @@
 #include "mpegaudioframeextractor.h"
 #include "xingheader.h"
 
+#include "synthesisfilterSIMD.h"
+
 static const char *vbrMethodName(uint8_t method)
 {
     switch (method)
@@ -77,7 +79,10 @@ int main(int argc, char **argv)
     writeWavHeader(outFile, 44100, 2, 0);
 
     MpegAudioFrameExtractor extractor;
+    synthesisfilterSIMD filters[2];
     layer3decoder l3Decoder;
+    l3Decoder.setSynthesisFilters(&filters[0], &filters[1]);
+
     baseaudiolayerdecoder *decoder = nullptr;
     XingHeader  xingHeader;
 

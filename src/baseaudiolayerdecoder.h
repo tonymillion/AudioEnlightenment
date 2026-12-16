@@ -5,11 +5,21 @@
 
 #include <stdlib.h>
 #include "frame.h"
+#include "basesynthesisfilter.h"
 
 class baseaudiolayerdecoder
 {
+protected:
+    basesynthesisfilter *m_filter[2] = { nullptr, nullptr };
+
 public:
     virtual ~baseaudiolayerdecoder() = default;
+
+    void setSynthesisFilters(basesynthesisfilter *f1, basesynthesisfilter *f2)
+    {
+        m_filter[0] = f1;
+        m_filter[1] = f2;
+    }
 
     virtual void reset() = 0;
 

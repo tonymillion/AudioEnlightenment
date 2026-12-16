@@ -1365,8 +1365,10 @@ void layer3decoder::Hybrid(uint32_t ch, float *xfrom, float *xto, uint32_t block
 
 void layer3decoder::reset(void)
 {
-    filter[0].Reset();
-    filter[1].Reset();
+    if (m_filter[0])
+        m_filter[0]->Reset();
+    if (m_filter[1])
+        m_filter[1]->Reset();
 
     for (uint32_t i=0; i<576; i++)
     {
@@ -1638,6 +1640,9 @@ uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
 
     uint32_t toff = 0;
 
+    if (!m_filter[0] || (frame.header.Channels == 2 && !m_filter[1]))
+        return 0;
+
     // set us up the bomb!
     m_MpegVer           = frame.header.MpegVersion;
     m_SampleFrequency   = frame.header.SampleRateIndex;
@@ -1694,7 +1699,7 @@ uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
 
             for(uint32_t ss=0; ss<576; ss+=32)
             {
-                filter[0].PerformSynthesis(&xir[0][ss], ptohere, 2);
+                m_filter[0]->PerformSynthesis(&xir[0][ss], ptohere, 2);
                 ptohere+=64;
             }
 
@@ -1708,8 +1713,8 @@ uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
         {
             for(uint32_t ss=0; ss<576; ss+=32)
             {
-                filter[0].PerformSynthesis(&xir[0][ss], ptohere, 2);
-                filter[1].PerformSynthesis(&xir[1][ss], ptohere+1, 2);
+                m_filter[0]->PerformSynthesis(&xir[0][ss], ptohere, 2);
+                m_filter[1]->PerformSynthesis(&xir[1][ss], ptohere+1, 2);
                 ptohere+=64;
             }
         }
