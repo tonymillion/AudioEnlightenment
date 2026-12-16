@@ -88,22 +88,6 @@ int decodeHeader(const uint8_t * bytes, struct Header * pHeader)
 
     bs.load(bytes, 4);
 
-    // ultimately we want to read 11 bits
-    // the next bit defines MPEG2.5
-    // but lets ignore that for the moment eh?
-    //if((bs.getbits(12) & 0xfff) != 0xfff)
-    //    return 0;
-
-    // read the MPEG version
-    //if(bs.get1bit())
-    //{
-    //    pHeader->MpegVersion = MPEG1;
-    //}
-    //else
-    //{
-    //    pHeader->MpegVersion = MPEG2;
-    //}
-
     // NOW we are doing MPEG2.5
     // 11-bit frame syncword (0x7FF)
     if ((bs.getbits(11) & 0x7ff) != 0x7ff)
@@ -157,7 +141,6 @@ int decodeHeader(const uint8_t * bytes, struct Header * pHeader)
     // CRCPresent is the opposite because protection_bit=0 means there IS a CRC...
     pHeader->ProtectionBit = bs.get1bit();
     pHeader->CRCPresent = !pHeader->ProtectionBit;
-
 
     // read the bitrate index, and get the bitrate out of the array
     pHeader->BitrateIndex = bs.getbits(4);
