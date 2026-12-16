@@ -481,6 +481,36 @@ void layer3decoder::DecodeScaleFactorsMPEG2(const SideInfo & si, int ch, int gr)
     {
         if(si.grinf[gr][ch].MixedBlockFlag)
         {
+            int sfb = 0;
+            for(int i = 0; i < nfsbtable[index1][index2][index3][0]; i++)
+            {
+                Scalefac_Long[gr][ch][sfb] = (slen[0] > 0) ? br.getbits(slen[0]) : 0;
+
+                if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt == 3)) )
+                    is_max[gr][ch][sfb] = (1 << slen[0]) - 1;
+
+                sfb++;
+            }
+
+            sfb = 3;
+            for(int j = 1; j < 4; j++)
+            {
+                for(int i = 0; i < nfsbtable[index1][index2][index3][j]; i++)
+                {
+                    for(int window = 0; window < 3; window++)
+                    {
+                        Scalefac_Short[gr][ch][sfb][window] = (slen[j] > 0) ? br.getbits(slen[j]) : 0;
+                    }
+
+                    if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt == 3)) )
+                        is_max[gr][ch][sfb] = (1 << slen[j]) - 1;
+
+                    sfb++;
+                }
+            }
+
+            for(int window = 0; window < 3; window++)
+                Scalefac_Short[gr][ch][12][window] = 0;
         }
         else
         {
@@ -732,10 +762,9 @@ void layer3decoder::DequantizeSample(uint32_t ch, uint32_t gr, const SideInfo & 
             for(sfb=0; sfb<endblock; sfb++)
             {
                 windowsize = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb+1] - sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb];
+                uint32_t PreFlag = m_PreFlag[gr][ch];
                 txr = globscale * PowerTableMinus05[(1 + si.grinf[gr][ch].ScalefacScale) *
-                                                    (Scalefac_Long[gr][ch][sfb] +
-                                                        (si.grinf[gr][ch].PreFlag * pretab[sfb]) )];
-
+                                                    (Scalefac_Long[gr][ch][sfb] + (PreFlag * pretab[sfb]) )];
                 for(int i=0; i<windowsize; i++)
                 {
                     xr[ch][index] = dequantizeBin(txr, is[ch][index]);
@@ -817,8 +846,7 @@ void layer3decoder::Reorder(uint32_t ch, uint32_t gr, const SideInfo & si)
                 xrr[ch][index] = xr[ch][index];
             }
 
-
-            ScaleFactorBand = 4;
+            ScaleFactorBand = (m_MpegVer == MPEG1) ? 4 : 3;
         }
 
         /* short block, reorder everything  */
@@ -907,7 +935,86 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
         {
             if(si.grinf[gr][0].MixedBlockFlag)
             {
-                //DLog("Mixed Block - Arrgh\n");
+                int longEnd = (m_MpegVer == MPEG1) ? 8 : 6;
+                int startLong = 0;
+                while (startLong < longEnd &&
+                       sfBandIndex[m_MpegVer][m_SampleFrequency].Long[startLong] < m_NonZero[1])
+                {
+                    startLong++;
+                }
+
+                for (int sfb = startLong; sfb < longEnd; sfb++)
+                {
+                    int i = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb];
+                    int windowsize = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb + 1] - i;
+                    is_pos = Scalefac_Long[gr][1][sfb];
+
+                    for (int w = 0; w < windowsize; w++)
+                    {
+                        if (m_MpegVer == MPEG1)
+                        {
+                            if (is_pos != 7)
+                            {
+                                is_ratio[i] = TanPi12Table[is_pos];
+                                is_valid[i] = 1;
+                            }
+                        }
+                        else
+                        {
+                            if (is_pos != is_max[gr][1][sfb])
+                            {
+                                float k = IntensityK[intensity_scale][is_pos];
+                                kl[i] = (is_pos & 1) ? k : 1.0f;
+                                kr[i] = (is_pos & 1) ? 1.0f : k;
+                                is_valid[i] = 1;
+                            }
+                        }
+                        i++;
+                    }
+                }
+
+                uint32_t startShort = 3;
+                while (startShort < 13 &&
+                       (uint32_t)(sfBandIndex[m_MpegVer][m_SampleFrequency].Short[startShort] * 3) < m_NonZero[1])
+                {
+                    startShort++;
+                }
+
+                for (int sfb = startShort; sfb < 13; sfb++)
+                {
+                    int windowsize = sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb + 1] -
+                                     sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb];
+
+                    for (int window = 0; window < 3; window++)
+                    {
+                        int sfb_start = sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb] * 3 + windowsize * window;
+                        int sfb_stop  = sfb_start + windowsize;
+
+                        for (int i = sfb_start; i < sfb_stop; i++)
+                        {
+                            is_pos = Scalefac_Short[gr][1][sfb][window];
+
+                            if (m_MpegVer == MPEG1)
+                            {
+                                if (is_pos != 7)
+                                {
+                                    is_ratio[i] = TanPi12Table[is_pos];
+                                    is_valid[i] = 1;
+                                }
+                            }
+                            else
+                            {
+                                if (is_pos != is_max[gr][1][sfb])
+                                {
+                                    float k = IntensityK[intensity_scale][is_pos];
+                                    kl[i] = (is_pos & 1) ? k : 1.0f;
+                                    kr[i] = (is_pos & 1) ? 1.0f : k;
+                                    is_valid[i] = 1;
+                                }
+                            }
+                        }
+                    }
+                }
             }
             else
             {
