@@ -163,7 +163,11 @@ int decodeSideInfo(const uint8_t * data, const Header & head, SideInfo * si)
             else
             {
                 si->grinf[gr][ch].BlockType                 = 0;
+                si->grinf[gr][ch].MixedBlockFlag            = 0;
 
+                si->grinf[gr][ch].SubblockGain[0]           = 0;
+                si->grinf[gr][ch].SubblockGain[1]           = 0;
+                si->grinf[gr][ch].SubblockGain[2]           = 0;
                 for(region = 0; region < 3; region++)
                 {
                     si->grinf[gr][ch].TableSelect[region]   = bs.getbits(5);
