@@ -43,7 +43,8 @@ protected:
     static float PowerTableMinus05[64]; /* (2^(-0.5))^i */
     static float GainTable[256];
     static float TanPi12Table[16];  // mpeg1 tan(is * PI/12);
-    alignas(16) static float Cs[8], Ca[8];
+    alignas(16) static float Cs[8];
+    alignas(16) static float Ca[8];
     alignas(16) static float IMDCT9x8Table[72];
     alignas(16) static float IMDCTwin[4][36];   // used for windowing the IMDCT samples
     static float Pow43Table[8207];
