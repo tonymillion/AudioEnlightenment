@@ -68,6 +68,7 @@ CORE_SRCS := \
 	src/crc16.cpp \
 	src/header.cpp \
 	src/huffman.cpp \
+	src/layer1decoder.cpp \
 	src/layer3decoder.cpp \
 	src/maindatabuffer.cpp \
 	src/mpegaudioframeextractor.cpp \

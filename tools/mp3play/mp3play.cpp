@@ -18,7 +18,9 @@
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 
+#include "layer1decoder.h"
 #include "layer3decoder.h"
+
 #include "mpegaudioframeextractor.h"
 #include "synthesisfilterSIMD.h"
 #include "xingheader.h"
@@ -114,6 +116,10 @@ int main(int argc, char **argv)
     extractor.setEndOfStream();
 
     synthesisfilterSIMD filters[2];
+
+    layer1decoder l1Decoder;
+    l1Decoder.setSynthesisFilters(&filters[0], &filters[1]);
+
     layer3decoder l3Decoder;
     l3Decoder.setSynthesisFilters(&filters[0], &filters[1]);
 
@@ -176,13 +182,20 @@ int main(int argc, char **argv)
 
         if (!decoder)
         {
-            if (frame.header.Layer != LAYER3)
+            if (frame.header.Layer == LAYER3)
+            {
+                decoder = &l3Decoder;
+            }
+            else if (frame.header.Layer == LAYER1)
+            {
+                decoder = &l1Decoder;
+            }
+            else
             {
                 fprintf(stderr, "Unsupported layer: %u\n", frame.header.Layer + 1);
                 break;
             }
 
-            decoder = &l3Decoder;
             ctx.channels = frame.header.Channels;
 
             // ~0.5s lock-free SPSC ring buffer
