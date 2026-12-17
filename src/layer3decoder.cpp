@@ -116,15 +116,15 @@ const float IntensityK[2][32] =
     }
 };
 
-float layer3decoder::PowerTableMinus2[64];
-float layer3decoder::PowerTableMinus05[64];
-float layer3decoder::GainTable[256];
-float layer3decoder::TanPi12Table[16];
+alignas(16) float layer3decoder::PowerTableMinus2[64];
+alignas(16) float layer3decoder::PowerTableMinus05[64];
+alignas(16) float layer3decoder::GainTable[256];
+alignas(16) float layer3decoder::TanPi12Table[16];
 alignas(16) float layer3decoder::Cs[8];
 alignas(16) float layer3decoder::Ca[8];
 alignas(16) float layer3decoder::IMDCT9x8Table[72];
 alignas(16) float layer3decoder::IMDCTwin[4][36];
-float layer3decoder::Pow43Table[8207];
+alignas(16) float layer3decoder::Pow43Table[8207];
 
 void layer3decoder::InitTables()
 {

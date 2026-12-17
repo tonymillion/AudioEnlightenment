@@ -7,7 +7,6 @@
 
 #include "sideinfo.h"
 
-
 #include "basesynthesisfilter.h"
 
 class layer3decoder : public baseaudiolayerdecoder
@@ -37,17 +36,16 @@ protected:
     alignas(16) float       kr[576];
     alignas(16) float       prevblck[2][576];   // overlapped
 
-
     // calculated at runtime
-    static float PowerTableMinus2[64]; /* (2^(-2))^i */
-    static float PowerTableMinus05[64]; /* (2^(-0.5))^i */
-    static float GainTable[256];
-    static float TanPi12Table[16];  // mpeg1 tan(is * PI/12);
+    alignas(16) static float PowerTableMinus2[64]; /* (2^(-2))^i */
+    alignas(16) static float PowerTableMinus05[64]; /* (2^(-0.5))^i */
+    alignas(16) static float GainTable[256];
+    alignas(16) static float TanPi12Table[16];  // mpeg1 tan(is * PI/12);
     alignas(16) static float Cs[8];
     alignas(16) static float Ca[8];
     alignas(16) static float IMDCT9x8Table[72];
     alignas(16) static float IMDCTwin[4][36];   // used for windowing the IMDCT samples
-    static float Pow43Table[8207];
+    alignas(16) static float Pow43Table[8207];
 
     static void InitTables();
 
@@ -81,9 +79,6 @@ protected:
 public:
 
     layer3decoder();
-
-    //void reset(void);
-    //bool processFrame(float * tohere, uint8_t * audiodata, uint32_t audiodatalength, Header & head, SideInfo & si);
 
     void reset() override;
     uint32_t processFrame(float *toHere, const Frame &frame) override;
