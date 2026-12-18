@@ -1,16 +1,36 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 1999-2026, Tony Million
 
+#include <getopt.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <chrono>
+#include <cmath>
+
+#include "layer1decoder.h"
+#include "layer2decoder.h"
 #include "layer3decoder.h"
 #include "mpegaudioframeextractor.h"
+#include "synthesisfilter.h"
+#include "synthesisfilterv2.h"
+#include "synthesisfilterSIMD.h"
 #include "xingheader.h"
 
-#include "synthesisfilterSIMD.h"
+enum OutputFormat
+{
+    OutputFormat_PCM16,
+    OutputFormat_Float32
+};
+
+enum SynthFilterType
+{
+    SynthFilter_Ref,
+    SynthFilter_V2,
+    SynthFilter_SIMD
+};
 
 static const char *vbrMethodName(uint8_t method)
 {
@@ -28,15 +48,98 @@ static const char *vbrMethodName(uint8_t method)
     }
 }
 
-static void writeWavHeader(FILE *fp, uint32_t sampleRate, uint16_t channels, uint32_t totalSampleFrames)
+static const char *layerName(uint32_t layer)
 {
-    uint32_t dataBytes     = totalSampleFrames * channels * sizeof(int16_t);
-    uint32_t riffSize      = 36 + dataBytes;
-    uint16_t audioFmt      = 1; // PCM
+    if (layer == LAYER1)
+    {
+        return "Layer I";
+    }
+    else if (layer == LAYER2)
+    {
+        return "Layer II";
+    }
+    else if (layer == LAYER3)
+    {
+        return "Layer III";
+    }
+    return "Unknown";
+}
+
+static const char *outputFormatName(OutputFormat fmt)
+{
+    if (fmt == OutputFormat_Float32)
+    {
+        return "IEEE Float 32-bit LE";
+    }
+    return "PCM 16-bit LE";
+}
+
+static const char *synthFilterName(SynthFilterType synth)
+{
+    if (synth == SynthFilter_Ref)
+    {
+        return "synthesisfilter (ref)";
+    }
+    else if (synth == SynthFilter_V2)
+    {
+        return "synthesisfilterv2";
+    }
+    return "synthesisfilterSIMD";
+}
+
+static double linearToDbfs(float linear)
+{
+    if (linear <= 0.0f)
+    {
+        return -120.0;
+    }
+    return 20.0 * std::log10(static_cast<double>(linear));
+}
+
+static void formatTime(double seconds, char *buf, size_t bufSize)
+{
+    if (seconds < 0.0)
+    {
+        seconds = 0.0;
+    }
+    uint64_t totalSec = static_cast<uint64_t>(seconds);
+    uint64_t mins = totalSec / 60;
+    uint64_t secs = totalSec % 60;
+    snprintf(buf, bufSize, "%02llu:%02llu",
+             static_cast<unsigned long long>(mins),
+             static_cast<unsigned long long>(secs));
+}
+
+static void printUsage(const char *progName)
+{
+    fprintf(stderr,
+            "Usage: %s [options] <input.mp3|.mp2|.mp1> <output.wav>\n"
+            "Options:\n"
+            "  -f, --format <pcm16|float32>   Output WAV format (default: pcm16)\n"
+            "  -s, --synth  <ref|v2|simd>     Synthesis filter (default: simd)\n"
+            "  -h, --help                     Show this help message\n",
+            progName);
+}
+
+static void writeWavHeader(FILE *fp,
+                           uint32_t sampleRate,
+                           uint16_t channels,
+                           uint32_t totalSampleFrames,
+                           OutputFormat outputFmt)
+{
+    uint16_t audioFmt = 1; // WAVE_FORMAT_PCM
     uint16_t bitsPerSample = 16;
-    uint16_t blockAlign    = channels * (bitsPerSample / 8);
-    uint32_t byteRate      = sampleRate * blockAlign;
-    uint32_t fmtSize       = 16;
+    if (outputFmt == OutputFormat_Float32)
+    {
+        audioFmt = 3; // WAVE_FORMAT_IEEE_FLOAT
+        bitsPerSample = 32;
+    }
+
+    uint16_t blockAlign = channels * (bitsPerSample / 8);
+    uint32_t dataBytes  = totalSampleFrames * blockAlign;
+    uint32_t riffSize   = 36 + dataBytes;
+    uint32_t byteRate   = sampleRate * blockAlign;
+    uint32_t fmtSize    = 16;
 
     fwrite("RIFF", 1, 4, fp);
     fwrite(&riffSize, 4, 1, fp);
@@ -54,20 +157,86 @@ static void writeWavHeader(FILE *fp, uint32_t sampleRate, uint16_t channels, uin
 
 int main(int argc, char **argv)
 {
-    if (argc < 3)
+    OutputFormat outputFmt = OutputFormat_PCM16;
+    SynthFilterType synthType = SynthFilter_SIMD;
+
+    static const struct option longOpts[] = {
+        { "format", required_argument, nullptr, 'f' },
+        { "synth",  required_argument, nullptr, 's' },
+        { "help",   no_argument,       nullptr, 'h' },
+        { nullptr,  0,                 nullptr,  0  }
+    };
+
+    int opt = 0;
+    while ((opt = getopt_long(argc, argv, "f:s:h", longOpts, nullptr)) != -1)
     {
-        fprintf(stderr, "Usage: %s <input.mp3> <output.wav>\n", argv[0]);
+        if (opt == 'f')
+        {
+            if (strcmp(optarg, "pcm16") == 0)
+            {
+                outputFmt = OutputFormat_PCM16;
+            }
+            else if (strcmp(optarg, "float32") == 0)
+            {
+                outputFmt = OutputFormat_Float32;
+            }
+            else
+            {
+                fprintf(stderr, "Invalid format '%s'. Expected 'pcm16' or 'float32'.\n", optarg);
+                printUsage(argv[0]);
+                return 1;
+            }
+        }
+        else if (opt == 's')
+        {
+            if (strcmp(optarg, "ref") == 0)
+            {
+                synthType = SynthFilter_Ref;
+            }
+            else if (strcmp(optarg, "v2") == 0)
+            {
+                synthType = SynthFilter_V2;
+            }
+            else if (strcmp(optarg, "simd") == 0)
+            {
+                synthType = SynthFilter_SIMD;
+            }
+            else
+            {
+                fprintf(stderr, "Invalid synth filter '%s'. Expected 'ref', 'v2', or 'simd'.\n", optarg);
+                printUsage(argv[0]);
+                return 1;
+            }
+        }
+        else if (opt == 'h')
+        {
+            printUsage(argv[0]);
+            return 0;
+        }
+        else
+        {
+            printUsage(argv[0]);
+            return 1;
+        }
+    }
+
+    if ((argc - optind) < 2)
+    {
+        printUsage(argv[0]);
         return 1;
     }
 
-    FILE *inFile = fopen(argv[1], "rb");
+    const char *inputPath  = argv[optind];
+    const char *outputPath = argv[optind + 1];
+
+    FILE *inFile = fopen(inputPath, "rb");
     if (!inFile)
     {
-        perror("Failed to open input MP3");
+        perror("Failed to open input MPEG audio file");
         return 1;
     }
 
-    FILE *outFile = fopen(argv[2], "wb");
+    FILE *outFile = fopen(outputPath, "wb");
     if (!outFile)
     {
         perror("Failed to open output WAV");
@@ -76,28 +245,61 @@ int main(int argc, char **argv)
     }
 
     // Placeholder 44-byte WAV header; patched once total sample count is known
-    writeWavHeader(outFile, 44100, 2, 0);
+    writeWavHeader(outFile, 44100, 2, 0, outputFmt);
 
     MpegAudioFrameExtractor extractor;
-    synthesisfilterSIMD filters[2];
+
+    synthesisfilter refFilters[2];
+    synthesisfilterv2 v2Filters[2];
+    synthesisfilterSIMD simdFilters[2];
+
+    basesynthesisfilter *filterLeft  = nullptr;
+    basesynthesisfilter *filterRight = nullptr;
+
+    if (synthType == SynthFilter_Ref)
+    {
+        filterLeft  = &refFilters[0];
+        filterRight = &refFilters[1];
+    }
+    else if (synthType == SynthFilter_V2)
+    {
+        filterLeft  = &v2Filters[0];
+        filterRight = &v2Filters[1];
+    }
+    else
+    {
+        filterLeft  = &simdFilters[0];
+        filterRight = &simdFilters[1];
+    }
+
+    layer1decoder l1Decoder;
+    l1Decoder.setSynthesisFilters(filterLeft, filterRight);
+    layer2decoder l2Decoder;
+    l2Decoder.setSynthesisFilters(filterLeft, filterRight);
     layer3decoder l3Decoder;
-    l3Decoder.setSynthesisFilters(&filters[0], &filters[1]);
+    l3Decoder.setSynthesisFilters(filterLeft, filterRight);
 
     baseaudiolayerdecoder *decoder = nullptr;
-    XingHeader  xingHeader;
+    XingHeader xingHeader{};
 
     uint8_t streamBuf[16384];
     uint32_t bufferedBytes = 0;
 
-    Frame frame;
+    Frame frame{};
     float pcmFloat[MAX_MPEG_PCM_FLOATS];
     int16_t pcm16[MAX_MPEG_PCM_FLOATS];
 
     uint32_t sampleRate        = 0;
     uint16_t channels          = 0;
     uint32_t totalSampleFrames = 0;
+    uint64_t totalFloats       = 0;
+    uint64_t totalOverOne      = 0;
+    float overallPeak          = 0.0f;
     uint32_t decodedFrames     = 0;
+    double totalDecodeSeconds  = 0.0;
     bool done                  = false;
+
+    std::chrono::steady_clock::time_point wallStart = std::chrono::steady_clock::now();
 
     while (!done)
     {
@@ -105,7 +307,7 @@ int main(int argc, char **argv)
         if (bufferedBytes < sizeof(streamBuf))
         {
             size_t bytesRead = fread(streamBuf + bufferedBytes, 1, sizeof(streamBuf) - bufferedBytes, inFile);
-            bufferedBytes += (uint32_t)bytesRead;
+            bufferedBytes += static_cast<uint32_t>(bytesRead);
             if (bytesRead == 0)
             {
                 extractor.setEndOfStream();
@@ -120,7 +322,9 @@ int main(int argc, char **argv)
             SyncResult res = extractor.syncNextFrame(frame);
 
             if (res.status == SyncStatus_NeedMoreData)
+            {
                 break;
+            }
 
             if (res.status == SyncStatus_Done)
             {
@@ -130,21 +334,35 @@ int main(int argc, char **argv)
 
             if (res.status == SyncStatus_Xing)
             {
-                // I dont know if this is even necessary
-                if(extractor.hasXingData())
+                if (extractor.hasXingData())
                 {
-                    if(decodeXingHeader(extractor.getXingData(), extractor.getXingDataSize(), &xingHeader))
+                    if (decodeXingHeader(extractor.getXingData(), extractor.getXingDataSize(), &xingHeader))
                     {
-                        // print the Xing header data
-                        printf("%s Header Found!\n", xingHeader.isVBR ? "Xing (VBR)" : "Info (CBR/ABR)");
+                        if (xingHeader.isVBR)
+                        {
+                            printf("Xing (VBR) Header Found!\n");
+                        }
+                        else
+                        {
+                            printf("Info (CBR/ABR) Header Found!\n");
+                        }
+
                         if (xingHeader.hasFrames)
+                        {
                             printf("  Frames:       %u\n", xingHeader.Frames);
+                        }
                         if (xingHeader.hasBytes)
+                        {
                             printf("  Bytes:        %u\n", xingHeader.Bytes);
+                        }
                         if (xingHeader.hasTOC)
+                        {
                             printf("  TOC:          present\n");
+                        }
                         if (xingHeader.hasQuality)
+                        {
                             printf("  Quality:      %u\n", xingHeader.Quality);
+                        }
 
                         if (xingHeader.hasLAMEHeader)
                         {
@@ -153,22 +371,26 @@ int main(int argc, char **argv)
                             printf("  Encoder:      %s\n", lame.EncoderVersion);
                             printf("  VBR Method:   %s (%u)\n", vbrMethodName(lame.VBRMethod), lame.VBRMethod);
                             if (lame.LowpassFilter > 0)
+                            {
                                 printf("  Lowpass:      %u Hz\n", lame.LowpassFilter);
+                            }
                             printf("  Delay/Pad:    %u / %u samples\n", lame.EncoderDelay, lame.EncoderPadding);
                             if (lame.PeakSignalAmplitude > 0.0f)
+                            {
                                 printf("  Peak Amp:     %.6f\n", lame.PeakSignalAmplitude);
+                            }
                             if (lame.MusicLength > 0)
+                            {
                                 printf("  Music Bytes:  %u\n", lame.MusicLength);
+                            }
                         }
-                     }
+                    }
                 }
                 continue;
             }
-            if(res.status == SyncStatus_NotEnoughBRV)
+
+            if (res.status == SyncStatus_NotEnoughBRV)
             {
-                // the Frame had a maindatabegin that tried to step back more than what we had
-                // in the BitReservoir, so we should just keep going so that we fill the reservoir
-                // in a well formatted stream this can only happen when seeking within the file
                 continue;
             }
 
@@ -180,30 +402,80 @@ int main(int argc, char **argv)
                     {
                         decoder = &l3Decoder;
                     }
+                    else if (frame.header.Layer == LAYER2)
+                    {
+                        decoder = &l2Decoder;
+                    }
+                    else if (frame.header.Layer == LAYER1)
+                    {
+                        decoder = &l1Decoder;
+                    }
                     else
                     {
                         fprintf(stderr, "Unsupported MPEG layer: %u\n", frame.header.Layer + 1);
                         done = true;
                         break;
                     }
+
                     sampleRate = frame.header.SampleRate;
-                    channels   = (uint16_t)frame.header.Channels;
+                    channels   = static_cast<uint16_t>(frame.header.Channels);
+
+                    printf("Decode Configuration:\n");
+                    printf("  Input:        %s\n", inputPath);
+                    printf("  MPEG Layer:   %s\n", layerName(frame.header.Layer));
+                    printf("  Stream:       %u Hz, %u ch, %u kbps\n",
+                           sampleRate,
+                           channels,
+                           frame.header.Bitrate / 1000);
+                    printf("  Synth Filter: %s\n", synthFilterName(synthType));
+                    printf("  Output:       %s (%s)\n", outputPath, outputFormatName(outputFmt));
+                    printf("\n");
                 }
 
-                uint32_t samples      = decoder->processFrame(pcmFloat, frame);
+                std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+                uint32_t samples = decoder->processFrame(pcmFloat, frame);
+                std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+
+                totalDecodeSeconds += std::chrono::duration<double>(t1 - t0).count();
+
                 uint32_t totalSamples = samples * channels;
                 for (uint32_t i = 0; i < totalSamples; i++)
                 {
-                    float s = pcmFloat[i] * 32767.0f;
-                    if (s > 32767.0f)
-                        s = 32767.0f;
-                    else if (s < -32768.0f)
-                        s = -32768.0f;
-                    pcm16[i] = (int16_t)s;
+                    float absVal = std::fabs(pcmFloat[i]);
+                    if (absVal > overallPeak)
+                    {
+                        overallPeak = absVal;
+                    }
+                    if (absVal > 1.0f)
+                    {
+                        totalOverOne++;
+                    }
                 }
 
-                fwrite(pcm16, sizeof(int16_t), totalSamples, outFile);
+                if (outputFmt == OutputFormat_Float32)
+                {
+                    fwrite(pcmFloat, sizeof(float), totalSamples, outFile);
+                }
+                else
+                {
+                    for (uint32_t i = 0; i < totalSamples; i++)
+                    {
+                        float s = pcmFloat[i] * 32767.0f;
+                        if (s > 32767.0f)
+                        {
+                            s = 32767.0f;
+                        }
+                        else if (s < -32768.0f)
+                        {
+                            s = -32768.0f;
+                        }
+                        pcm16[i] = static_cast<int16_t>(s);
+                    }
+                    fwrite(pcm16, sizeof(int16_t), totalSamples, outFile);
+                }
+
                 totalSampleFrames += samples;
+                totalFloats += totalSamples;
                 decodedFrames++;
             }
         }
@@ -225,14 +497,69 @@ int main(int argc, char **argv)
         }
     }
 
+    uint32_t finalRate = sampleRate;
+    if (finalRate == 0)
+    {
+        finalRate = 44100;
+    }
+    uint16_t finalChannels = channels;
+    if (finalChannels == 0)
+    {
+        finalChannels = 2;
+    }
+
     // Patch final WAV header with actual sample rate, channels, and total sample count
     fseek(outFile, 0, SEEK_SET);
-    writeWavHeader(outFile, sampleRate ? sampleRate : 44100, channels ? channels : 2, totalSampleFrames);
+    writeWavHeader(outFile, finalRate, finalChannels, totalSampleFrames, outputFmt);
 
     fclose(outFile);
     fclose(inFile);
 
-    printf("Decoded %u frames (%u samples @ %u Hz) -> %s\n",
-           decodedFrames, totalSampleFrames, sampleRate, argv[2]);
+    std::chrono::steady_clock::time_point wallEnd = std::chrono::steady_clock::now();
+    double totalWallSeconds = std::chrono::duration<double>(wallEnd - wallStart).count();
+
+    double audioDurationSec = 0.0;
+    if (sampleRate > 0)
+    {
+        audioDurationSec = static_cast<double>(totalSampleFrames) / static_cast<double>(sampleRate);
+    }
+
+    char durationBuf[32];
+    formatTime(audioDurationSec, durationBuf, sizeof(durationBuf));
+
+    uint64_t bytesPerSample = sizeof(int16_t);
+    if (outputFmt == OutputFormat_Float32)
+    {
+        bytesPerSample = sizeof(float);
+    }
+    uint64_t wavDataBytes = static_cast<uint64_t>(totalSampleFrames) * static_cast<uint64_t>(finalChannels) * bytesPerSample;
+    double wavDataMB = static_cast<double>(wavDataBytes) / (1024.0 * 1024.0);
+
+    double decodeSpeedX = 0.0;
+    if (totalDecodeSeconds > 0.0)
+    {
+        decodeSpeedX = audioDurationSec / totalDecodeSeconds;
+    }
+
+    double totalSpeedX = 0.0;
+    if (totalWallSeconds > 0.0)
+    {
+        totalSpeedX = audioDurationSec / totalWallSeconds;
+    }
+
+    double maxDb = linearToDbfs(overallPeak);
+
+    printf("Summary:\n");
+    printf("  Output File:  %s (%.2f MB data)\n", outputPath, wavDataMB);
+    printf("  Duration:     %s (%.2f s)\n", durationBuf, audioDurationSec);
+    printf("  Frames:       %u\n", decodedFrames);
+    printf("  Samples:      %u per ch (%llu total floats)\n",
+           totalSampleFrames,
+           static_cast<unsigned long long>(totalFloats));
+    printf("  Peak:         %.6f (%+.2f dBFS)\n", overallPeak, maxDb);
+    printf("  Over 1.0:     %llu\n", static_cast<unsigned long long>(totalOverOne));
+    printf("  Decode Time:  %.3f s (%.1fx realtime)\n", totalDecodeSeconds, decodeSpeedX);
+    printf("  Total Time:   %.3f s (%.1fx realtime)\n", totalWallSeconds, totalSpeedX);
+
     return 0;
 }
