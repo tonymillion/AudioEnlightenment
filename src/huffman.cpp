@@ -842,13 +842,55 @@ bool HuffmanDecodeRegion2v2(uint32_t TableNum, int * __restrict dst, uint32_t pa
     const uint32_t * __restrict htptr = g_huffman_main[TableNum].TableData;
     const uint32_t treelen = g_huffman_main[TableNum].TreeLen;
 
+    // Hoist BitCache64 state into locals so the compiler can pin it in registers
+    // and skip per-symbol bitOffset updates until we exit.
+    const uint8_t * ptr = bc.ptr;
+    const uint8_t * const end = bc.end;
+    const uint8_t * const startPtr = ptr;
+    uint64_t buf = bc.buf;
+    uint32_t bits = bc.bits;
+    const uint32_t startBits = bits;
+
+    auto refillLocal = [&]()
+    {
+        if (bits < 32u)
+        {
+            if (ptr + 4 <= end)
+            {
+                const uint32_t w = ((uint32_t)ptr[0] << 24)
+                                 | ((uint32_t)ptr[1] << 16)
+                                 | ((uint32_t)ptr[2] << 8)
+                                 | ((uint32_t)ptr[3]);
+                buf |= (uint64_t)w << (32u - bits);
+                ptr += 4;
+                bits += 32u;
+            }
+            else
+            {
+                while (bits <= 56u && ptr < end)
+                {
+                    buf |= (uint64_t)(*ptr++) << (56u - bits);
+                    bits += 8u;
+                }
+            }
+        }
+    };
+
+    auto syncOut = [&]()
+    {
+        bc.ptr = ptr;
+        bc.buf = buf;
+        bc.bits = bits;
+        bc.bitOffset += (uint32_t)((ptr - startPtr) * 8) + startBits - bits;
+    };
+
     if (linbits == 0)
     {
         for (uint32_t p = 0; p < pairCount; p++)
         {
-            bc.refill();
-            uint32_t bits = bc.peek32();
-            const uint32_t entry = lut[bits >> (32u - HUFF_LUT_BITS)];
+            refillLocal();
+            uint32_t word = static_cast<uint32_t>(buf >> 32);
+            const uint32_t entry = lut[word >> (32u - HUFF_LUT_BITS)];
             uint32_t consumed = (entry >> 8) & 0xfu;
 
             int32_t tx = 0;
@@ -858,24 +900,26 @@ bool HuffmanDecodeRegion2v2(uint32_t TableNum, int * __restrict dst, uint32_t pa
             {
                 tx = static_cast<int32_t>(entry & 0xfu);
                 ty = static_cast<int32_t>((entry >> 4) & 0xfu);
-                bits <<= consumed;
+                word <<= consumed;
             }
             else
             {
                 if ((entry & 0x1000u) == 0u)
                 {
+                    syncOut();
                     return false;
                 }
 
                 uint32_t point = entry >> 16;
                 bool error = true;
 
-                bc.consume(HUFF_LUT_BITS);
-                bc.refill();
-                bits = bc.peek32();
+                buf <<= HUFF_LUT_BITS;
+                bits -= HUFF_LUT_BITS;
+                refillLocal();
+                word = static_cast<uint32_t>(buf >> 32);
 
                 uint32_t walk = 0;
-                while (walk < 23 && point < treelen)
+                while (walk < 23u && point < treelen)
                 {
                     if ((htptr[point] & 0xffff0000u) == 0u)
                     {
@@ -885,38 +929,42 @@ bool HuffmanDecodeRegion2v2(uint32_t TableNum, int * __restrict dst, uint32_t pa
                         break;
                     }
 
-                    uint32_t bit = bits >> 31;
-                    bits <<= 1;
+                    uint32_t bit = word >> 31;
+                    word <<= 1;
                     point = huffTreeStep(htptr, point, bit);
                     walk++;
                 }
 
-                bc.consume(walk);
+                buf <<= walk;
+                bits -= walk;
 
                 if (error)
                 {
+                    syncOut();
                     return false;
                 }
             }
 
             const uint32_t hasX = (tx != 0);
-            const int32_t signX = -static_cast<int32_t>(bits >> 31);
+            const int32_t signX = -static_cast<int32_t>(word >> 31);
             tx = (tx ^ signX) - signX;
-            bits <<= hasX;
+            word <<= hasX;
             consumed += hasX;
 
             const uint32_t hasY = (ty != 0);
-            const int32_t signY = -static_cast<int32_t>(bits >> 31);
+            const int32_t signY = -static_cast<int32_t>(word >> 31);
             ty = (ty ^ signY) - signY;
             consumed += hasY;
 
-            bc.consume(consumed);
+            buf <<= consumed;
+            bits -= consumed;
 
             dst[0] = tx;
             dst[1] = ty;
             dst += 2;
         }
 
+        syncOut();
         return true;
     }
 
@@ -925,9 +973,9 @@ bool HuffmanDecodeRegion2v2(uint32_t TableNum, int * __restrict dst, uint32_t pa
 
     for (uint32_t p = 0; p < pairCount; p++)
     {
-        bc.refill();
-        uint32_t bits = bc.peek32();
-        const uint32_t entry = lut[bits >> (32u - HUFF_LUT_BITS)];
+        refillLocal();
+        uint32_t word = static_cast<uint32_t>(buf >> 32);
+        const uint32_t entry = lut[word >> (32u - HUFF_LUT_BITS)];
         uint32_t consumed = (entry >> 8) & 0xfu;
 
         int32_t tx = 0;
@@ -937,24 +985,27 @@ bool HuffmanDecodeRegion2v2(uint32_t TableNum, int * __restrict dst, uint32_t pa
         {
             tx = static_cast<int32_t>(entry & 0xfu);
             ty = static_cast<int32_t>((entry >> 4) & 0xfu);
-            bc.consume(consumed);
+            buf <<= consumed;
+            bits -= consumed;
         }
         else
         {
             if ((entry & 0x1000u) == 0u)
             {
+                syncOut();
                 return false;
             }
 
             uint32_t point = entry >> 16;
             bool error = true;
 
-            bc.consume(HUFF_LUT_BITS);
-            bc.refill();
-            bits = bc.peek32();
+            buf <<= HUFF_LUT_BITS;
+            bits -= HUFF_LUT_BITS;
+            refillLocal();
+            word = static_cast<uint32_t>(buf >> 32);
 
             uint32_t walk = 0;
-            while (walk < 23 && point < treelen)
+            while (walk < 23u && point < treelen)
             {
                 if ((htptr[point] & 0xffff0000u) == 0u)
                 {
@@ -964,57 +1015,64 @@ bool HuffmanDecodeRegion2v2(uint32_t TableNum, int * __restrict dst, uint32_t pa
                     break;
                 }
 
-                uint32_t bit = bits >> 31;
-                bits <<= 1;
+                uint32_t bit = word >> 31;
+                word <<= 1;
                 point = huffTreeStep(htptr, point, bit);
                 walk++;
             }
 
-            bc.consume(walk);
+            buf <<= walk;
+            bits -= walk;
 
             if (error)
             {
+                syncOut();
                 return false;
             }
         }
 
-        // Refill guarantees >= 33 bits, enough for worst-case 2*(13+1) = 28 tail bits
-        bc.refill();
-        bits = bc.peek32();
+        // Only refill for linbits + signs if we might not have the worst-case 28 bits left.
+        if (bits < 28u)
+        {
+            refillLocal();
+        }
+        word = static_cast<uint32_t>(buf >> 32);
         uint32_t tailConsumed = 0;
 
         if (tx == 15)
         {
-            tx += static_cast<int32_t>(bits >> linShift);
-            bits <<= linbits;
+            tx += static_cast<int32_t>(word >> linShift);
+            word <<= linbits;
             tailConsumed += linbits;
         }
 
         const uint32_t hasX = (tx != 0);
-        const int32_t signX = -static_cast<int32_t>(bits >> 31);
+        const int32_t signX = -static_cast<int32_t>(word >> 31);
         tx = (tx ^ signX) - signX;
-        bits <<= hasX;
+        word <<= hasX;
         tailConsumed += hasX;
 
         if (ty == 15)
         {
-            ty += static_cast<int32_t>(bits >> linShift);
-            bits <<= linbits;
+            ty += static_cast<int32_t>(word >> linShift);
+            word <<= linbits;
             tailConsumed += linbits;
         }
 
         const uint32_t hasY = (ty != 0);
-        const int32_t signY = -static_cast<int32_t>(bits >> 31);
+        const int32_t signY = -static_cast<int32_t>(word >> 31);
         ty = (ty ^ signY) - signY;
         tailConsumed += hasY;
 
-        bc.consume(tailConsumed);
+        buf <<= tailConsumed;
+        bits -= tailConsumed;
 
         dst[0] = tx;
         dst[1] = ty;
         dst += 2;
     }
 
+    syncOut();
     return true;
 }
 
@@ -1025,41 +1083,76 @@ bool HuffmanDecodeCount1v2(uint32_t count1TableSelect, int * __restrict dst, uin
         InitHuffmanLUTs();
     }
 
+    const uint8_t * ptr = bc.ptr;
+    const uint8_t * const end = bc.end;
+    const uint8_t * const startPtr = ptr;
+    uint64_t buf = bc.buf;
+    uint32_t bits = bc.bits;
+    const uint32_t startBits = bits;
+    uint32_t bitOffset = bc.bitOffset;
+
+    auto refillLocal = [&]()
+    {
+        if (bits < 32u)
+        {
+            if (ptr + 4 <= end)
+            {
+                const uint32_t w = ((uint32_t)ptr[0] << 24)
+                                 | ((uint32_t)ptr[1] << 16)
+                                 | ((uint32_t)ptr[2] << 8)
+                                 | ((uint32_t)ptr[3]);
+                buf |= (uint64_t)w << (32u - bits);
+                ptr += 4;
+                bits += 32u;
+            }
+            else
+            {
+                while (bits <= 56u && ptr < end)
+                {
+                    buf |= (uint64_t)(*ptr++) << (56u - bits);
+                    bits += 8u;
+                }
+            }
+        }
+    };
+
     if (count1TableSelect)
     {
         // Table 33: 4 bits inverted + up to 4 sign bits (max 8 bits per quad)
-        while ((index <= 572) && (bc.bitOffset < part23End))
+        while ((index <= 572u) && (bitOffset < part23End))
         {
-            bc.refill();
-            uint32_t bits = bc.peek32();
-            const uint32_t vwxy = (~(bits >> 28)) & 0xfu;
-            bits <<= 4;
-            uint32_t consumed = 4;
+            refillLocal();
+            uint32_t word = static_cast<uint32_t>(buf >> 32);
+            const uint32_t vwxy = (~(word >> 28)) & 0xfu;
+            word <<= 4;
+            uint32_t consumed = 4u;
 
             int32_t tv = static_cast<int32_t>((vwxy >> 3) & 1u);
-            const int32_t signV = -static_cast<int32_t>(bits >> 31);
+            const int32_t signV = -static_cast<int32_t>(word >> 31);
             tv = (tv ^ signV) - signV;
-            bits <<= (vwxy >> 3) & 1u;
+            word <<= (vwxy >> 3) & 1u;
             consumed += (vwxy >> 3) & 1u;
 
             int32_t tw = static_cast<int32_t>((vwxy >> 2) & 1u);
-            const int32_t signW = -static_cast<int32_t>(bits >> 31);
+            const int32_t signW = -static_cast<int32_t>(word >> 31);
             tw = (tw ^ signW) - signW;
-            bits <<= (vwxy >> 2) & 1u;
+            word <<= (vwxy >> 2) & 1u;
             consumed += (vwxy >> 2) & 1u;
 
             int32_t tx = static_cast<int32_t>((vwxy >> 1) & 1u);
-            const int32_t signX = -static_cast<int32_t>(bits >> 31);
+            const int32_t signX = -static_cast<int32_t>(word >> 31);
             tx = (tx ^ signX) - signX;
-            bits <<= (vwxy >> 1) & 1u;
+            word <<= (vwxy >> 1) & 1u;
             consumed += (vwxy >> 1) & 1u;
 
             int32_t ty = static_cast<int32_t>(vwxy & 1u);
-            const int32_t signY = -static_cast<int32_t>(bits >> 31);
+            const int32_t signY = -static_cast<int32_t>(word >> 31);
             ty = (ty ^ signY) - signY;
             consumed += vwxy & 1u;
 
-            bc.consume(consumed);
+            buf <<= consumed;
+            bits -= consumed;
+            bitOffset += consumed;
 
             dst[0] = tv;
             dst[1] = tw;
@@ -1073,39 +1166,41 @@ bool HuffmanDecodeCount1v2(uint32_t count1TableSelect, int * __restrict dst, uin
     {
         // Table 32: 6-bit direct LUT + up to 4 sign bits (max 10 bits per quad)
         const uint8_t * __restrict lut32 = g_huff_lut_32;
-        while ((index <= 572) && (bc.bitOffset < part23End))
+        while ((index <= 572u) && (bitOffset < part23End))
         {
-            bc.refill();
-            uint32_t bits = bc.peek32();
-            const uint8_t entry = lut32[bits >> 26];
+            refillLocal();
+            uint32_t word = static_cast<uint32_t>(buf >> 32);
+            const uint8_t entry = lut32[word >> 26];
             const uint32_t vwxy = entry & 0xfu;
             uint32_t consumed = entry >> 4;
-            bits <<= consumed;
+            word <<= consumed;
 
             int32_t tv = static_cast<int32_t>((vwxy >> 3) & 1u);
-            const int32_t signV = -static_cast<int32_t>(bits >> 31);
+            const int32_t signV = -static_cast<int32_t>(word >> 31);
             tv = (tv ^ signV) - signV;
-            bits <<= (vwxy >> 3) & 1u;
+            word <<= (vwxy >> 3) & 1u;
             consumed += (vwxy >> 3) & 1u;
 
             int32_t tw = static_cast<int32_t>((vwxy >> 2) & 1u);
-            const int32_t signW = -static_cast<int32_t>(bits >> 31);
+            const int32_t signW = -static_cast<int32_t>(word >> 31);
             tw = (tw ^ signW) - signW;
-            bits <<= (vwxy >> 2) & 1u;
+            word <<= (vwxy >> 2) & 1u;
             consumed += (vwxy >> 2) & 1u;
 
             int32_t tx = static_cast<int32_t>((vwxy >> 1) & 1u);
-            const int32_t signX = -static_cast<int32_t>(bits >> 31);
+            const int32_t signX = -static_cast<int32_t>(word >> 31);
             tx = (tx ^ signX) - signX;
-            bits <<= (vwxy >> 1) & 1u;
+            word <<= (vwxy >> 1) & 1u;
             consumed += (vwxy >> 1) & 1u;
 
             int32_t ty = static_cast<int32_t>(vwxy & 1u);
-            const int32_t signY = -static_cast<int32_t>(bits >> 31);
+            const int32_t signY = -static_cast<int32_t>(word >> 31);
             ty = (ty ^ signY) - signY;
             consumed += vwxy & 1u;
 
-            bc.consume(consumed);
+            buf <<= consumed;
+            bits -= consumed;
+            bitOffset += consumed;
 
             dst[0] = tv;
             dst[1] = tw;
@@ -1116,6 +1211,10 @@ bool HuffmanDecodeCount1v2(uint32_t count1TableSelect, int * __restrict dst, uin
         }
     }
 
+    bc.ptr = ptr;
+    bc.buf = buf;
+    bc.bits = bits;
+    bc.bitOffset += (uint32_t)((ptr - startPtr) * 8) + startBits - bits;
     return true;
 }
 
