@@ -254,20 +254,6 @@ void layer3decoderv2::DequantizeSample(uint32_t ch, uint32_t gr, const SideInfo 
     }
 }
 
-void layer3decoderv2::FreqencyInverse(uint32_t ch)
-{
-    //printf("optimized FreqencyInverse\n");
-
-    for (uint32_t offset = 32; offset < 576; offset += 64)
-    {
-        float *row = &xir[ch][offset];
-        for (uint32_t sb = 1; sb < 32; sb += 2)
-        {
-            row[sb] = -row[sb];
-        }
-    }
-}
-
 void layer3decoderv2::IMDCTv2(float * __restrict in, float * __restrict out, uint32_t block_type)
 {
     alignas(16) float tmp[18];
@@ -463,6 +449,13 @@ void layer3decoderv2::IMDCTv2(float * __restrict in, float * __restrict out, uin
     }
 }
 
+void layer3decoderv2::FreqencyInverse(uint32_t ch)
+{
+    // Frequency inversion is fused into layer3decoderv2::Hybrid to avoid an
+    // extra pass over xir[ch].
+    (void)ch;
+}
+
 void layer3decoderv2::Hybrid(uint32_t ch, float * __restrict xfrom, float * __restrict xto, uint32_t blocktype, uint32_t windowswitching, uint32_t mixedblock)
 {
     alignas(16) float rawout[36];
@@ -476,6 +469,7 @@ void layer3decoderv2::Hybrid(uint32_t ch, float * __restrict xfrom, float * __re
     {
         float * __restrict subIn    = &xfrom[sb18];
         float * __restrict subPrev  = &prevblck[ch][sb18];
+        const bool invertOdd = ((sb & 1u) != 0u);
 
         bool allZero = (!isShortBlock && (sb18 >= nonZero));
         if (!allZero)
@@ -493,21 +487,60 @@ void layer3decoderv2::Hybrid(uint32_t ch, float * __restrict xfrom, float * __re
 
         if (allZero)
         {
-            for (uint32_t k = 0; k < 18; k++)
+            // We move the frequency inversion here as part of the hybrid so we
+            // save iterating the array twice (odd subbands, odd time samples).
+            if (invertOdd)
             {
-                xto[sb + k * 32] = subPrev[k];
-                subPrev[k]       = 0.0f;
+                for (uint32_t k = 0; k < 18; k += 2)
+                {
+                    xto[sb + k * 32] = subPrev[k];
+                    xto[sb + (k + 1) * 32] = -subPrev[k + 1];
+                    subPrev[k] = 0.0f;
+                    subPrev[k + 1] = 0.0f;
+                }
+            }
+            else
+            {
+                for (uint32_t k = 0; k < 18; k++)
+                {
+                    xto[sb + k * 32] = subPrev[k];
+                    subPrev[k] = 0.0f;
+                }
             }
             continue;
         }
 
-        uint32_t bt = (windowswitching && mixedblock && (sb18 < 36)) ? 0 : blocktype;
+        uint32_t bt = 0;
+        if (windowswitching && mixedblock && (sb18 < 36))
+        {
+            bt = 0;
+        }
+        else
+        {
+            bt = blocktype;
+        }
+
         IMDCTv2(subIn, rawout, bt);
 
-        for (uint32_t k = 0; k < 18; k++)
+        // We move the frequency inversion here as part of the hybrid so we
+        // save iterating the array twice (odd subbands, odd time samples).
+        if (invertOdd)
         {
-            xto[sb + k * 32] = rawout[k] + subPrev[k];
-            subPrev[k]       = rawout[18 + k];
+            for (uint32_t k = 0; k < 18; k += 2)
+            {
+                xto[sb + k * 32] = rawout[k] + subPrev[k];
+                xto[sb + (k + 1) * 32] = -(rawout[k + 1] + subPrev[k + 1]);
+                subPrev[k] = rawout[18 + k];
+                subPrev[k + 1] = rawout[18 + k + 1];
+            }
+        }
+        else
+        {
+            for (uint32_t k = 0; k < 18; k++)
+            {
+                xto[sb + k * 32] = rawout[k] + subPrev[k];
+                subPrev[k] = rawout[18 + k];
+            }
         }
     }
 }
