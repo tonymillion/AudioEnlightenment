@@ -2,6 +2,7 @@
 // Copyright (c) 1999-2026, Tony Million
 
 #include <fcntl.h>
+#include <getopt.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -38,6 +39,44 @@ static void handleSigInt(int signum)
     g_stopRequested = 1;
 }
 
+enum SynthBackend
+{
+    Synth_Ref,
+    Synth_V2,
+    Synth_SIMD
+};
+
+static const char *synthBackendName(SynthBackend backend)
+{
+    switch (backend)
+    {
+        case Synth_Ref:  return "synthesisfilter";
+        case Synth_V2:   return "synthesisfilterv2";
+        case Synth_SIMD: return "synthesisfilterSIMD";
+        default:         return "unknown";
+    }
+}
+
+static bool parseSynthBackend(const char *str, SynthBackend &outBackend)
+{
+    if (std::strcmp(str, "ref") == 0)
+    {
+        outBackend = Synth_Ref;
+        return true;
+    }
+    if (std::strcmp(str, "v2") == 0)
+    {
+        outBackend = Synth_V2;
+        return true;
+    }
+    if (std::strcmp(str, "simd") == 0)
+    {
+        outBackend = Synth_SIMD;
+        return true;
+    }
+    return false;
+}
+
 static const char *vbrMethodName(uint8_t method)
 {
     switch (method)
@@ -51,6 +90,17 @@ static const char *vbrMethodName(uint8_t method)
         case 8:  return "CBR (2-pass)";
         case 9:  return "ABR (2-pass)";
         default: return "Unknown";
+    }
+}
+
+static const char *mpegVersionName(uint32_t version)
+{
+    switch (version)
+    {
+        case MPEG1:  return "MPEG-1";
+        case MPEG2:  return "MPEG-2";
+        case MPEG25: return "MPEG-2.5";
+        default:     return "MPEG";
     }
 }
 
@@ -80,6 +130,12 @@ static const char *channelMixModeName(ma_channel_mix_mode mode)
         case ma_channel_mix_mode_custom_weights: return "custom_weights";
         default:                                 return "unknown";
     }
+}
+
+static const char *baseFileName(const char *path)
+{
+    const char *slash = std::strrchr(path, '/');
+    return slash ? (slash + 1) : path;
 }
 
 static double linearToDbfs(float linear)
@@ -174,9 +230,78 @@ static void audioDataCallback(ma_device *pDevice, void *pOutput, const void *pIn
     }
 }
 
+static void printBanner(const char *filePath, SynthBackend synthBackend, const Header &header)
+{
+    printf("    ___ ____\n");
+    printf("   / _ | ___|  audioEnlightenment\n");
+    printf("  / __ | ___|  MPEG Audio Decoder (Sonique lineage)\n");
+    printf(" /_/ |_|____|  Synthesis: %s\n", synthBackendName(synthBackend));
+    printf("\n");
+    printf("  File:    %s\n", baseFileName(filePath));
+    printf("  Stream:  %s %s | %u Hz | %u ch | %u kbps\n",
+           mpegVersionName(header.MpegVersion),
+           layerName(header.Layer),
+           header.SampleRate,
+           header.Channels,
+           header.Bitrate / 1000);
+    printf("\n");
+}
+
+static void printXingHeader(const XingHeader &xingHeader)
+{
+    if (xingHeader.isVBR)
+    {
+        printf("Xing (VBR) Header Found!\n");
+    }
+    else
+    {
+        printf("Info (CBR/ABR) Header Found!\n");
+    }
+
+    if (xingHeader.hasFrames)
+    {
+        printf("  Frames:       %u\n", xingHeader.Frames);
+    }
+    if (xingHeader.hasBytes)
+    {
+        printf("  Bytes:        %u\n", xingHeader.Bytes);
+    }
+    if (xingHeader.hasTOC)
+    {
+        printf("  TOC:          present\n");
+    }
+    if (xingHeader.hasQuality)
+    {
+        printf("  Quality:      %u\n", xingHeader.Quality);
+    }
+
+    if (xingHeader.hasLAMEHeader)
+    {
+        const LAMEHeader &lame = xingHeader.lameHeader;
+        printf("LAME Header Found!\n");
+        printf("  Encoder:      %s\n", lame.EncoderVersion);
+        printf("  VBR Method:   %s (%u)\n", vbrMethodName(lame.VBRMethod), lame.VBRMethod);
+        if (lame.LowpassFilter > 0)
+        {
+            printf("  Lowpass:      %u Hz\n", lame.LowpassFilter);
+        }
+        printf("  Delay/Pad:    %u / %u samples\n", lame.EncoderDelay, lame.EncoderPadding);
+        if (lame.PeakSignalAmplitude > 0.0f)
+        {
+            printf("  Peak Amp:     %.6f\n", lame.PeakSignalAmplitude);
+        }
+        if (lame.MusicLength > 0)
+        {
+            printf("  Music Bytes:  %u\n", lame.MusicLength);
+        }
+    }
+    printf("\n");
+}
+
 static void printStartupDiagnostics(ma_device &device,
                                     const ma_device_config &cfg,
                                     uint32_t layer,
+                                    SynthBackend synthBackend,
                                     uint32_t sampleRate,
                                     uint32_t channels)
 {
@@ -184,7 +309,7 @@ static void printStartupDiagnostics(ma_device &device,
     ma_device_get_master_volume(&device, &vol);
 
     printf("Playback Diagnostics:\n");
-    printf("  Decoder:      %s (synthesisfilterSIMD)\n", layerName(layer));
+    printf("  Decoder:      %s (%s)\n", layerName(layer), synthBackendName(synthBackend));
     printf("  Device:       %s\n", device.playback.name);
     printf("  Backend:      %s\n", ma_get_backend_name(device.pContext->backend));
     printf("  Format:       %s -> internal %s\n",
@@ -203,27 +328,100 @@ static void printStartupDiagnostics(ma_device &device,
     printf("\n");
 }
 
+static void printUsage(const char *progName)
+{
+    fprintf(stderr,
+            "Usage: %s [options] <input.mp3|.mp2|.mp1>\n"
+            "\n"
+            "Options:\n"
+            "  -s, --synth <ref|v2|simd>  Synthesis filter backend (default: simd)\n"
+            "  -q, --quiet                Suppress all output\n"
+            "  -v, --verbose              Print Xing/LAME headers, diagnostics, and summary\n"
+            "  -r, --realtime             Show live updating status line (every 8 frames; every frame with -v)\n"
+            "  -h, --help                 Show this help message and exit\n",
+            progName);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 2)
+    SynthBackend synthBackend = Synth_SIMD;
+    bool quiet = false;
+    bool verbose = false;
+    bool realtime = false;
+
+    static const struct option longOptions[] = {
+        { "synth",    required_argument, nullptr, 's' },
+        { "quiet",    no_argument,       nullptr, 'q' },
+        { "verbose",  no_argument,       nullptr, 'v' },
+        { "realtime", no_argument,       nullptr, 'r' },
+        { "help",     no_argument,       nullptr, 'h' },
+        { nullptr,    0,                 nullptr,  0  }
+    };
+
+    int opt = 0;
+    while ((opt = getopt_long(argc, argv, "s:qvrh", longOptions, nullptr)) != -1)
     {
-        fprintf(stderr, "Usage: %s <input.mp3|.mp2|.mp1>\n", argv[0]);
+        switch (opt)
+        {
+            case 's':
+                if (!parseSynthBackend(optarg, synthBackend))
+                {
+                    fprintf(stderr, "Invalid synthesis filter: %s (expected ref, v2, or simd)\n", optarg);
+                    return 1;
+                }
+                break;
+            case 'q':
+                quiet = true;
+                break;
+            case 'v':
+                verbose = true;
+                break;
+            case 'r':
+                realtime = true;
+                break;
+            case 'h':
+                printUsage(argv[0]);
+                return 0;
+            default:
+                printUsage(argv[0]);
+                return 1;
+        }
+    }
+
+    if (optind >= argc)
+    {
+        printUsage(argv[0]);
         return 1;
+    }
+
+    const char *inputPath = argv[optind];
+
+    // --quiet overrides --verbose and --realtime
+    if (quiet)
+    {
+        verbose = false;
+        realtime = false;
     }
 
     std::signal(SIGINT, handleSigInt);
 
-    int fd = open(argv[1], O_RDONLY);
+    int fd = open(inputPath, O_RDONLY);
     if (fd < 0)
     {
-        perror("open");
+        if (!quiet)
+        {
+            perror("open");
+        }
         return 1;
     }
 
     struct stat st{};
     if (fstat(fd, &st) < 0 || st.st_size <= 0)
     {
-        perror("fstat");
+        if (!quiet)
+        {
+            perror("fstat");
+        }
         close(fd);
         return 1;
     }
@@ -235,7 +433,10 @@ int main(int argc, char **argv)
 
     if (mapped == MAP_FAILED)
     {
-        perror("mmap");
+        if (!quiet)
+        {
+            perror("mmap");
+        }
         return 1;
     }
 
@@ -243,17 +444,37 @@ int main(int argc, char **argv)
     extractor.setData(mapped, static_cast<uint32_t>(fileSize));
     extractor.setEndOfStream();
 
-    synthesisfilterSIMD filters[2];
+    synthesisfilter refFilters[2];
+    synthesisfilterv2 v2Filters[2];
+    synthesisfilterSIMD simdFilters[2];
+
+    basesynthesisfilter *selectedFilters[2] = { nullptr, nullptr };
+    if (synthBackend == Synth_Ref)
+    {
+        selectedFilters[0] = &refFilters[0];
+        selectedFilters[1] = &refFilters[1];
+    }
+    else if (synthBackend == Synth_V2)
+    {
+        selectedFilters[0] = &v2Filters[0];
+        selectedFilters[1] = &v2Filters[1];
+    }
+    else
+    {
+        selectedFilters[0] = &simdFilters[0];
+        selectedFilters[1] = &simdFilters[1];
+    }
 
     layer1decoder l1Decoder;
-    l1Decoder.setSynthesisFilters(&filters[0], &filters[1]);
+    l1Decoder.setSynthesisFilters(selectedFilters[0], selectedFilters[1]);
     layer2decoder l2Decoder;
-    l2Decoder.setSynthesisFilters(&filters[0], &filters[1]);
+    l2Decoder.setSynthesisFilters(selectedFilters[0], selectedFilters[1]);
     layer3decoder l3Decoder;
-    l3Decoder.setSynthesisFilters(&filters[0], &filters[1]);
+    l3Decoder.setSynthesisFilters(selectedFilters[0], selectedFilters[1]);
 
     baseaudiolayerdecoder *decoder = nullptr;
     XingHeader xingHeader{};
+    bool hasXingHeader = false;
     PlaybackContext ctx{};
     ma_device device{};
     bool deviceStarted = false;
@@ -276,7 +497,7 @@ int main(int argc, char **argv)
     Frame frame{};
     float pcmFloat[MAX_MPEG_PCM_FLOATS];
 
-    const uint64_t statsIntervalFrames = 8;
+    const uint64_t statsIntervalFrames = (realtime && verbose) ? 1 : 8;
     const size_t progressBarWidth = 16;
 
     for (;;)
@@ -299,52 +520,7 @@ int main(int argc, char **argv)
             {
                 if (decodeXingHeader(extractor.getXingData(), extractor.getXingDataSize(), &xingHeader))
                 {
-                    if (xingHeader.isVBR)
-                    {
-                        printf("Xing (VBR) Header Found!\n");
-                    }
-                    else
-                    {
-                        printf("Info (CBR/ABR) Header Found!\n");
-                    }
-
-                    if (xingHeader.hasFrames)
-                    {
-                        printf("  Frames:       %u\n", xingHeader.Frames);
-                    }
-                    if (xingHeader.hasBytes)
-                    {
-                        printf("  Bytes:        %u\n", xingHeader.Bytes);
-                    }
-                    if (xingHeader.hasTOC)
-                    {
-                        printf("  TOC:          present\n");
-                    }
-                    if (xingHeader.hasQuality)
-                    {
-                        printf("  Quality:      %u\n", xingHeader.Quality);
-                    }
-
-                    if (xingHeader.hasLAMEHeader)
-                    {
-                        const LAMEHeader &lame = xingHeader.lameHeader;
-                        printf("LAME Header Found!\n");
-                        printf("  Encoder:      %s\n", lame.EncoderVersion);
-                        printf("  VBR Method:   %s (%u)\n", vbrMethodName(lame.VBRMethod), lame.VBRMethod);
-                        if (lame.LowpassFilter > 0)
-                        {
-                            printf("  Lowpass:      %u Hz\n", lame.LowpassFilter);
-                        }
-                        printf("  Delay/Pad:    %u / %u samples\n", lame.EncoderDelay, lame.EncoderPadding);
-                        if (lame.PeakSignalAmplitude > 0.0f)
-                        {
-                            printf("  Peak Amp:     %.6f\n", lame.PeakSignalAmplitude);
-                        }
-                        if (lame.MusicLength > 0)
-                        {
-                            printf("  Music Bytes:  %u\n", lame.MusicLength);
-                        }
-                    }
+                    hasXingHeader = true;
                 }
             }
             continue;
@@ -376,7 +552,10 @@ int main(int argc, char **argv)
             }
             else
             {
-                fprintf(stderr, "Unsupported layer: %u\n", frame.header.Layer + 1);
+                if (!quiet)
+                {
+                    fprintf(stderr, "Unsupported layer: %u\n", frame.header.Layer + 1);
+                }
                 break;
             }
 
@@ -399,13 +578,28 @@ int main(int argc, char **argv)
             if (ma_device_init(nullptr, &cfg, &device) != MA_SUCCESS ||
                 ma_device_start(&device) != MA_SUCCESS)
             {
-                fprintf(stderr, "Failed to initialize audio device\n");
+                if (!quiet)
+                {
+                    fprintf(stderr, "Failed to initialize audio device\n");
+                }
                 ma_pcm_rb_uninit(&ctx.ringBuffer);
                 munmap(const_cast<uint8_t *>(mapped), fileSize);
                 return 1;
             }
 
-            printStartupDiagnostics(device, cfg, frame.header.Layer, streamSampleRate, streamChannels);
+            if (!quiet)
+            {
+                printBanner(inputPath, synthBackend, frame.header);
+            }
+            if (verbose)
+            {
+                if (hasXingHeader)
+                {
+                    printXingHeader(xingHeader);
+                }
+                printStartupDiagnostics(device, cfg, frame.header.Layer, synthBackend, streamSampleRate, streamChannels);
+            }
+
             deviceStarted = true;
         }
 
@@ -440,7 +634,7 @@ int main(int argc, char **argv)
         totalSamplesPerCh += samples;
         totalFloats += floatCount;
 
-        if (totalDurationSec < 0.0 && xingHeader.hasFrames && samples > 0 && streamSampleRate > 0)
+        if (totalDurationSec < 0.0 && hasXingHeader && xingHeader.hasFrames && samples > 0 && streamSampleRate > 0)
         {
             totalDurationSec = (static_cast<double>(xingHeader.Frames) * static_cast<double>(samples)) /
                                static_cast<double>(streamSampleRate);
@@ -472,7 +666,7 @@ int main(int argc, char **argv)
             }
         }
 
-        if ((frameCount % statsIntervalFrames) == 0 && g_stopRequested == 0)
+        if (realtime && (frameCount % statsIntervalFrames) == 0 && g_stopRequested == 0)
         {
             double elapsedSec = 0.0;
             if (streamSampleRate > 0)
@@ -524,7 +718,7 @@ int main(int argc, char **argv)
                    elapsedBuf,
                    totalBuf,
                    static_cast<unsigned long long>(frameCount),
-                   frame.header.Bitrate/1000,
+                   frame.header.Bitrate / 1000,
                    rbPct,
                    speedX,
                    windowPeak,
@@ -561,29 +755,41 @@ int main(int argc, char **argv)
         ma_device_uninit(&device);
         ma_pcm_rb_uninit(&ctx.ringBuffer);
 
-        double maxDb = linearToDbfs(overallPeak);
-        uint64_t underrunCount = ctx.underruns.load(std::memory_order_relaxed);
-        double avgSpeedX = 0.0;
-        if (streamSampleRate > 0 && totalDecodeSeconds > 0.0)
+        if (verbose)
         {
-            double totalAudioSec = static_cast<double>(totalSamplesPerCh) / static_cast<double>(streamSampleRate);
-            avgSpeedX = totalAudioSec / totalDecodeSeconds;
-        }
+            double maxDb = linearToDbfs(overallPeak);
+            uint64_t underrunCount = ctx.underruns.load(std::memory_order_relaxed);
+            double avgSpeedX = 0.0;
+            if (streamSampleRate > 0 && totalDecodeSeconds > 0.0)
+            {
+                double totalAudioSec = static_cast<double>(totalSamplesPerCh) / static_cast<double>(streamSampleRate);
+                avgSpeedX = totalAudioSec / totalDecodeSeconds;
+            }
 
-        if (g_stopRequested != 0)
-        {
-            printf("\n\nInterrupted (SIGINT) Summary:\n");
+            if (realtime)
+            {
+                printf("\n\n");
+            }
+
+            if (g_stopRequested != 0)
+            {
+                printf("Interrupted (SIGINT) Summary:\n");
+            }
+            else
+            {
+                printf("Summary:\n");
+            }
+            printf("  Frames:       %llu\n", static_cast<unsigned long long>(frameCount));
+            printf("  Samples:      %llu (total floats)\n", static_cast<unsigned long long>(totalFloats));
+            printf("  Peak:         %.6f (%+.2f dBFS)\n", overallPeak, maxDb);
+            printf("  Over 1.0:     %llu\n", static_cast<unsigned long long>(totalOverOne));
+            printf("  Underruns:    %llu\n", static_cast<unsigned long long>(underrunCount));
+            printf("  Decode Speed: %.1fx realtime\n", avgSpeedX);
         }
-        else
+        else if (realtime)
         {
-            printf("\n\nSummary:\n");
+            printf("\n");
         }
-        printf("  Frames:       %llu\n", static_cast<unsigned long long>(frameCount));
-        printf("  Samples:      %llu (total floats)\n", static_cast<unsigned long long>(totalFloats));
-        printf("  Peak:         %.6f (%+.2f dBFS)\n", overallPeak, maxDb);
-        printf("  Over 1.0:     %llu\n", static_cast<unsigned long long>(totalOverOne));
-        printf("  Underruns:    %llu\n", static_cast<unsigned long long>(underrunCount));
-        printf("  Decode Speed: %.1fx realtime\n", avgSpeedX);
     }
 
     munmap(const_cast<uint8_t *>(mapped), fileSize);
