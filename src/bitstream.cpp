@@ -22,12 +22,6 @@ void bitstream::load(const uint8_t * pData, uint32_t length)
     bitoffset       = 0;
 }
 
-uint32_t bitstream::dismiss(uint32_t numbits)
-{
-    bitoffset += numbits;
-    return bitoffset;
-}
-
 void bitstream::rewind(uint32_t numbits)
 {
     // make sure we cant rewind past the beginning

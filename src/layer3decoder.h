@@ -12,6 +12,12 @@
 class layer3decoder : public baseaudiolayerdecoder
 {
 protected:
+    struct SBI
+    {
+        unsigned short Long[23];
+        unsigned short Short[14];
+    };
+
     uint32_t    m_MpegVer;
     uint32_t    m_SampleFrequency;
     uint32_t    m_Channels;
@@ -47,6 +53,12 @@ protected:
     alignas(16) static float IMDCTwin[4][36];   // used for windowing the IMDCT samples
     alignas(16) static float Pow43Table[8207];
 
+    static const SBI sfBandIndex[3][3];
+    static const float ShortTwiddles[];
+    static const float NormalTwiddles[];
+
+
+
     static void InitTables();
 
     bitstream br;
@@ -54,10 +66,10 @@ protected:
     void DecodeScaleFactorsMPEG1(const SideInfo & si, int ch, int gr);
     void DecodeScaleFactorsMPEG2(const SideInfo & si, int ch, int gr);
 
-    bool ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si);
+    virtual bool ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si);
 
     static inline float dequantizeBin(float txr, int sample);
-    void DequantizeSample(uint32_t ch, uint32_t gr, const SideInfo & si);
+    virtual void DequantizeSample(uint32_t ch, uint32_t gr, const SideInfo & si);
 
     void Reorder(uint32_t ch, uint32_t gr, const SideInfo & si);
 
@@ -65,14 +77,10 @@ protected:
 
     void AntiAlias(uint32_t ch, uint32_t gr, const SideInfo & si);
 
-    void FreqencyInverse(uint32_t ch);
-    void FreqencyInversev2(uint32_t ch);
+    virtual void FreqencyInverse(uint32_t ch);
 
     void IMDCT(float *in, float *out, uint32_t block_type);
-    void Hybrid(uint32_t ch, float *xfrom, float *xto, uint32_t blocktype, uint32_t windowswitching, uint32_t mixedblock);
-
-    void IMDCTv2(const float * __restrict in, float * __restrict out, uint32_t block_type);
-    void Hybridv2(uint32_t ch, const float * __restrict xfrom, float * __restrict xto, uint32_t blocktype, uint32_t windowswitching, uint32_t mixedblock);
+    virtual void Hybrid(uint32_t ch, float *xfrom, float *xto, uint32_t blocktype, uint32_t windowswitching, uint32_t mixedblock);
 
     void CalculateK(uint32_t index, int is_pos, int intensity_scale);
 

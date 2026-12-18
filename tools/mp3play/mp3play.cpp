@@ -24,6 +24,7 @@
 #include "layer1decoder.h"
 #include "layer2decoder.h"
 #include "layer3decoder.h"
+#include "layer3decoderv2.h"
 
 #include "mpegaudioframeextractor.h"
 #include "synthesisfilter.h"
@@ -469,7 +470,7 @@ int main(int argc, char **argv)
     l1Decoder.setSynthesisFilters(selectedFilters[0], selectedFilters[1]);
     layer2decoder l2Decoder;
     l2Decoder.setSynthesisFilters(selectedFilters[0], selectedFilters[1]);
-    layer3decoder l3Decoder;
+    layer3decoderv2 l3Decoder;
     l3Decoder.setSynthesisFilters(selectedFilters[0], selectedFilters[1]);
 
     baseaudiolayerdecoder *decoder = nullptr;

@@ -675,6 +675,456 @@ static HuffmanData g_huffman_main [34] =
     {  g_huffman_table_33,  31,  0 },   /* Table 33 */
 };
 
+static const uint32_t HUFF_LUT_BITS = 9;
+static const uint32_t HUFF_LUT_SIZE = (1u << HUFF_LUT_BITS);
+
+// Packed 32-bit LUT entry:
+//   bits  0..3  : x (0..15)
+//   bits  4..7  : y (0..15)
+//   bits  8..11 : len (1..9 for direct hit, 0 for overflow/invalid)
+//   bit   12    : valid (1 = matched or continue walking from node, 0 = invalid)
+//   bits 16..31 : node (tree index to resume from when len == 0 && valid == 1)
+static uint32_t g_huff_lut[34][HUFF_LUT_SIZE];
+
+// 6-bit LUT for Table 32 (max code length is 6 bits -> 100% direct hits):
+//   bits 0..3 : vwxy (4-bit mask)
+//   bits 4..7 : len (1..6)
+static uint8_t g_huff_lut_32[64];
+static bool g_huff_lut_ready = false;
+
+static inline uint32_t packLutEntry(uint32_t x, uint32_t y, uint32_t len, uint32_t valid, uint32_t node)
+{
+    return (x & 0xfu)
+         | ((y & 0xfu) << 4)
+         | ((len & 0xfu) << 8)
+         | ((valid & 0x1u) << 12)
+         | ((node & 0xffffu) << 16);
+}
+
+static uint32_t huffTreeStep(const uint32_t * htptr, uint32_t point, uint32_t bit)
+{
+    if (bit)
+    {
+        while ((htptr[point] & 0xffu) >= 250u)
+        {
+            point += htptr[point] & 0xffu;
+        }
+        point += htptr[point] & 0xffu;
+    }
+    else
+    {
+        while ((htptr[point] >> 16) >= 250u)
+        {
+            point += htptr[point] >> 16;
+        }
+        point += htptr[point] >> 16;
+    }
+    return point;
+}
+
+static void InitHuffmanLUTs()
+{
+    if (g_huff_lut_ready)
+    {
+        return;
+    }
+
+    for (uint32_t t = 0; t < 32; t++)
+    {
+        if (g_huffman_main[t].TreeLen == 0)
+        {
+            continue;
+        }
+
+        const uint32_t * htptr = g_huffman_main[t].TableData;
+        const uint32_t treelen = g_huffman_main[t].TreeLen;
+
+        for (uint32_t code = 0; code < HUFF_LUT_SIZE; code++)
+        {
+            uint32_t point = 0;
+            bool matched = false;
+
+            for (uint32_t depth = 0; depth <= HUFF_LUT_BITS; depth++)
+            {
+                if (point >= treelen)
+                {
+                    g_huff_lut[t][code] = packLutEntry(0, 0, 0, 0, treelen);
+                    matched = true;
+                    break;
+                }
+
+                if ((htptr[point] & 0xffff0000u) == 0u)
+                {
+                    uint32_t x = (htptr[point] >> 4) & 0xfu;
+                    uint32_t y = htptr[point] & 0xfu;
+                    g_huff_lut[t][code] = packLutEntry(x, y, depth, 1, 0);
+                    matched = true;
+                    break;
+                }
+
+                if (depth == HUFF_LUT_BITS)
+                {
+                    break;
+                }
+
+                uint32_t bit = (code >> (HUFF_LUT_BITS - 1u - depth)) & 1u;
+                point = huffTreeStep(htptr, point, bit);
+            }
+
+            if (!matched)
+            {
+                g_huff_lut[t][code] = packLutEntry(0, 0, 0, 1, point);
+            }
+        }
+    }
+
+    // Build 6-bit LUT for Table 32
+    for (uint32_t code = 0; code < 64; code++)
+    {
+        uint32_t point = 0;
+        for (uint32_t depth = 0; depth <= 6; depth++)
+        {
+            if ((g_huffman_table_32[point] & 0xffff0000u) == 0u)
+            {
+                uint32_t vwxy = g_huffman_table_32[point] & 0xfu;
+                g_huff_lut_32[code] = (uint8_t)(vwxy | (depth << 4));
+                break;
+            }
+            uint32_t bit = (code >> (5u - depth)) & 1u;
+            point = huffTreeStep(g_huffman_table_32, point, bit);
+        }
+    }
+
+    g_huff_lut_ready = true;
+}
+
+bool HuffmanDecode2v2(uint32_t TableNum, int * px, int * py, bitstream & br)
+{
+    BitCache64 bc;
+    bc.init(br);
+    int pair[2];
+    if (!HuffmanDecodeRegion2v2(TableNum, pair, 1, bc))
+    {
+        bc.sync(br);
+        *px = 0;
+        *py = 0;
+        return false;
+    }
+    bc.sync(br);
+    *px = pair[0];
+    *py = pair[1];
+    return true;
+}
+
+bool HuffmanDecodeRegion2v2(uint32_t TableNum, int * __restrict dst, uint32_t pairCount, BitCache64 & bc)
+{
+    if (pairCount == 0)
+    {
+        return true;
+    }
+
+    if (!g_huff_lut_ready)
+    {
+        InitHuffmanLUTs();
+    }
+
+    if (TableNum >= 32 || g_huffman_main[TableNum].TreeLen == 0)
+    {
+        for (uint32_t i = 0; i < pairCount * 2; i++)
+        {
+            dst[i] = 0;
+        }
+        return true;
+    }
+
+    const uint32_t * __restrict lut = g_huff_lut[TableNum];
+    const uint32_t linbits = g_huffman_main[TableNum].linbits;
+    const uint32_t * __restrict htptr = g_huffman_main[TableNum].TableData;
+    const uint32_t treelen = g_huffman_main[TableNum].TreeLen;
+
+    if (linbits == 0)
+    {
+        for (uint32_t p = 0; p < pairCount; p++)
+        {
+            bc.refill();
+            uint32_t bits = bc.peek32();
+            const uint32_t entry = lut[bits >> (32u - HUFF_LUT_BITS)];
+            uint32_t consumed = (entry >> 8) & 0xfu;
+
+            int32_t tx = 0;
+            int32_t ty = 0;
+
+            if (consumed != 0)
+            {
+                tx = static_cast<int32_t>(entry & 0xfu);
+                ty = static_cast<int32_t>((entry >> 4) & 0xfu);
+                bits <<= consumed;
+            }
+            else
+            {
+                if ((entry & 0x1000u) == 0u)
+                {
+                    return false;
+                }
+
+                uint32_t point = entry >> 16;
+                bool error = true;
+
+                bc.consume(HUFF_LUT_BITS);
+                bc.refill();
+                bits = bc.peek32();
+
+                uint32_t walk = 0;
+                while (walk < 23 && point < treelen)
+                {
+                    if ((htptr[point] & 0xffff0000u) == 0u)
+                    {
+                        error = false;
+                        tx = static_cast<int32_t>((htptr[point] >> 4) & 0xfu);
+                        ty = static_cast<int32_t>(htptr[point] & 0xfu);
+                        break;
+                    }
+
+                    uint32_t bit = bits >> 31;
+                    bits <<= 1;
+                    point = huffTreeStep(htptr, point, bit);
+                    walk++;
+                }
+
+                bc.consume(walk);
+
+                if (error)
+                {
+                    return false;
+                }
+            }
+
+            const uint32_t hasX = (tx != 0);
+            const int32_t signX = -static_cast<int32_t>(bits >> 31);
+            tx = (tx ^ signX) - signX;
+            bits <<= hasX;
+            consumed += hasX;
+
+            const uint32_t hasY = (ty != 0);
+            const int32_t signY = -static_cast<int32_t>(bits >> 31);
+            ty = (ty ^ signY) - signY;
+            consumed += hasY;
+
+            bc.consume(consumed);
+
+            dst[0] = tx;
+            dst[1] = ty;
+            dst += 2;
+        }
+
+        return true;
+    }
+
+    // linbits > 0 path
+    const uint32_t linShift = 32u - linbits;
+
+    for (uint32_t p = 0; p < pairCount; p++)
+    {
+        bc.refill();
+        uint32_t bits = bc.peek32();
+        const uint32_t entry = lut[bits >> (32u - HUFF_LUT_BITS)];
+        uint32_t consumed = (entry >> 8) & 0xfu;
+
+        int32_t tx = 0;
+        int32_t ty = 0;
+
+        if (consumed != 0)
+        {
+            tx = static_cast<int32_t>(entry & 0xfu);
+            ty = static_cast<int32_t>((entry >> 4) & 0xfu);
+            bc.consume(consumed);
+        }
+        else
+        {
+            if ((entry & 0x1000u) == 0u)
+            {
+                return false;
+            }
+
+            uint32_t point = entry >> 16;
+            bool error = true;
+
+            bc.consume(HUFF_LUT_BITS);
+            bc.refill();
+            bits = bc.peek32();
+
+            uint32_t walk = 0;
+            while (walk < 23 && point < treelen)
+            {
+                if ((htptr[point] & 0xffff0000u) == 0u)
+                {
+                    error = false;
+                    tx = static_cast<int32_t>((htptr[point] >> 4) & 0xfu);
+                    ty = static_cast<int32_t>(htptr[point] & 0xfu);
+                    break;
+                }
+
+                uint32_t bit = bits >> 31;
+                bits <<= 1;
+                point = huffTreeStep(htptr, point, bit);
+                walk++;
+            }
+
+            bc.consume(walk);
+
+            if (error)
+            {
+                return false;
+            }
+        }
+
+        // Refill guarantees >= 33 bits, enough for worst-case 2*(13+1) = 28 tail bits
+        bc.refill();
+        bits = bc.peek32();
+        uint32_t tailConsumed = 0;
+
+        if (tx == 15)
+        {
+            tx += static_cast<int32_t>(bits >> linShift);
+            bits <<= linbits;
+            tailConsumed += linbits;
+        }
+
+        const uint32_t hasX = (tx != 0);
+        const int32_t signX = -static_cast<int32_t>(bits >> 31);
+        tx = (tx ^ signX) - signX;
+        bits <<= hasX;
+        tailConsumed += hasX;
+
+        if (ty == 15)
+        {
+            ty += static_cast<int32_t>(bits >> linShift);
+            bits <<= linbits;
+            tailConsumed += linbits;
+        }
+
+        const uint32_t hasY = (ty != 0);
+        const int32_t signY = -static_cast<int32_t>(bits >> 31);
+        ty = (ty ^ signY) - signY;
+        tailConsumed += hasY;
+
+        bc.consume(tailConsumed);
+
+        dst[0] = tx;
+        dst[1] = ty;
+        dst += 2;
+    }
+
+    return true;
+}
+
+bool HuffmanDecodeCount1v2(uint32_t count1TableSelect, int * __restrict dst, uint32_t & index, uint32_t part23End, BitCache64 & bc)
+{
+    if (!g_huff_lut_ready)
+    {
+        InitHuffmanLUTs();
+    }
+
+    if (count1TableSelect)
+    {
+        // Table 33: 4 bits inverted + up to 4 sign bits (max 8 bits per quad)
+        while ((index <= 572) && (bc.bitOffset < part23End))
+        {
+            bc.refill();
+            uint32_t bits = bc.peek32();
+            const uint32_t vwxy = (~(bits >> 28)) & 0xfu;
+            bits <<= 4;
+            uint32_t consumed = 4;
+
+            int32_t tv = static_cast<int32_t>((vwxy >> 3) & 1u);
+            const int32_t signV = -static_cast<int32_t>(bits >> 31);
+            tv = (tv ^ signV) - signV;
+            bits <<= (vwxy >> 3) & 1u;
+            consumed += (vwxy >> 3) & 1u;
+
+            int32_t tw = static_cast<int32_t>((vwxy >> 2) & 1u);
+            const int32_t signW = -static_cast<int32_t>(bits >> 31);
+            tw = (tw ^ signW) - signW;
+            bits <<= (vwxy >> 2) & 1u;
+            consumed += (vwxy >> 2) & 1u;
+
+            int32_t tx = static_cast<int32_t>((vwxy >> 1) & 1u);
+            const int32_t signX = -static_cast<int32_t>(bits >> 31);
+            tx = (tx ^ signX) - signX;
+            bits <<= (vwxy >> 1) & 1u;
+            consumed += (vwxy >> 1) & 1u;
+
+            int32_t ty = static_cast<int32_t>(vwxy & 1u);
+            const int32_t signY = -static_cast<int32_t>(bits >> 31);
+            ty = (ty ^ signY) - signY;
+            consumed += vwxy & 1u;
+
+            bc.consume(consumed);
+
+            dst[0] = tv;
+            dst[1] = tw;
+            dst[2] = tx;
+            dst[3] = ty;
+            dst += 4;
+            index += 4;
+        }
+    }
+    else
+    {
+        // Table 32: 6-bit direct LUT + up to 4 sign bits (max 10 bits per quad)
+        const uint8_t * __restrict lut32 = g_huff_lut_32;
+        while ((index <= 572) && (bc.bitOffset < part23End))
+        {
+            bc.refill();
+            uint32_t bits = bc.peek32();
+            const uint8_t entry = lut32[bits >> 26];
+            const uint32_t vwxy = entry & 0xfu;
+            uint32_t consumed = entry >> 4;
+            bits <<= consumed;
+
+            int32_t tv = static_cast<int32_t>((vwxy >> 3) & 1u);
+            const int32_t signV = -static_cast<int32_t>(bits >> 31);
+            tv = (tv ^ signV) - signV;
+            bits <<= (vwxy >> 3) & 1u;
+            consumed += (vwxy >> 3) & 1u;
+
+            int32_t tw = static_cast<int32_t>((vwxy >> 2) & 1u);
+            const int32_t signW = -static_cast<int32_t>(bits >> 31);
+            tw = (tw ^ signW) - signW;
+            bits <<= (vwxy >> 2) & 1u;
+            consumed += (vwxy >> 2) & 1u;
+
+            int32_t tx = static_cast<int32_t>((vwxy >> 1) & 1u);
+            const int32_t signX = -static_cast<int32_t>(bits >> 31);
+            tx = (tx ^ signX) - signX;
+            bits <<= (vwxy >> 1) & 1u;
+            consumed += (vwxy >> 1) & 1u;
+
+            int32_t ty = static_cast<int32_t>(vwxy & 1u);
+            const int32_t signY = -static_cast<int32_t>(bits >> 31);
+            ty = (ty ^ signY) - signY;
+            consumed += vwxy & 1u;
+
+            bc.consume(consumed);
+
+            dst[0] = tv;
+            dst[1] = tw;
+            dst[2] = tx;
+            dst[3] = ty;
+            dst += 4;
+            index += 4;
+        }
+    }
+
+    return true;
+}
+
+
+///////////////////////////////////////////////////////////////////////////////
+///////////////////////////////////////////////////////////////////////////////
+//
+// Original code from aE before optimization with LUTs. Kept for reference and fallback.
+
 bool HuffmanDecode2(uint32_t TableNum, int * px, int * py, bitstream & br)
 {
     unsigned long point, error, bitsleft, treelen, linbits;
