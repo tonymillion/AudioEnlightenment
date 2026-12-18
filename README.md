@@ -82,11 +82,19 @@ All numbers below are reproducible single-threaded benchmarks via `mp3decode` on
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **`synthesisfilter` (ref, `double`)** | 0.727 s | **563.4x** | 0.856 s | 478.7x | `1.000000` (clamped) |
 | **`synthesisfilterv2` (scalar `float`)** | 0.704 s | **581.6x** | 0.828 s | 494.7x | `1.093257` (+0.77 dBFS) |
-| **`synthesisfilterSIMD` (auto-vec `float`)** | **0.576–0.583 s** | **703–712x** | **0.709–0.720 s** | **569–578x** | `1.093257` (+0.77 dBFS) |
+| **`synthesisfilterSIMD` (auto-vec `float`)** | **0.576-0.583 s** | **703-712x** | **0.709-0.720 s** | **569-578x** | `1.093257` (+0.77 dBFS) |
 
-- At **~706x real-time** average across three consecutive runs (`0.576 s` / `0.582 s` / `0.583 s`), a full 4-minute song decodes in roughly **0.34 seconds**—under **0.2% of a single M2 core** during live playback.
+- At **~706x real-time** average across three consecutive runs (`0.576 s` / `0.582 s` / `0.583 s`), a full 4-minute song decodes in roughly 0.34 seconds, under 0.2% of a single M2 core during live playback.
 - `synthesisfilterSIMD` delivers **~25% higher decode throughput** than the `double` reference and **~21% faster** than scalar `synthesisfilterv2` using compiler auto-vectorization alone (no platform intrinsics).
 - Both `float` backends preserve unclipped floating-point headroom (`+0.77 dBFS`, `438` samples over `1.0f` on this track) when outputting 32-bit float WAVs or feeding a floating-point audio device.
+
+### `layer3decoderv2` (2x Over Baseline)
+
+On the same hardware and test track, `layer3decoderv2` stacks portable, branch-friendly C++ optimizations on top of the ~700x `synthesisfilterSIMD` baseline (packed 32-bit Huffman LUTs, a `BitCache64` reservoir, a 64-byte aligned `kSmallPow43[32]` fast path in `DequantizeSample`, and in-place `IMDCTv2`):
+
+- **Decode time:** ~0.280-0.284 s (**~1,440-1,465x real-time**, roughly **2x** the ~700x baseline)
+- **End-to-end WAV output:** ~0.425-0.457 s total (**~896-965x real-time**)
+- **Accuracy:** Identical float peak (`1.093258`, `+0.77 dBFS`) and over-`1.0` count (`438`)
 
 ---
 
