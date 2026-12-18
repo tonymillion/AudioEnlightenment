@@ -19,9 +19,12 @@
 #include "miniaudio.h"
 
 #include "layer1decoder.h"
+#include "layer2decoder.h"
 #include "layer3decoder.h"
 
 #include "mpegaudioframeextractor.h"
+#include "synthesisfilter.h"
+#include "synthesisfilterv2.h"
 #include "synthesisfilterSIMD.h"
 #include "xingheader.h"
 
@@ -81,7 +84,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2)
     {
-        fprintf(stderr, "Usage: %s <input.mp3>\n", argv[0]);
+        fprintf(stderr, "Usage: %s <input.mp3|.mp2|.mp1>\n", argv[0]);
         return 1;
     }
 
@@ -119,7 +122,8 @@ int main(int argc, char **argv)
 
     layer1decoder l1Decoder;
     l1Decoder.setSynthesisFilters(&filters[0], &filters[1]);
-
+    layer2decoder l2Decoder;
+    l2Decoder.setSynthesisFilters(&filters[0], &filters[1]);
     layer3decoder l3Decoder;
     l3Decoder.setSynthesisFilters(&filters[0], &filters[1]);
 
@@ -186,6 +190,10 @@ int main(int argc, char **argv)
             {
                 decoder = &l3Decoder;
             }
+            else if (frame.header.Layer == LAYER2)
+            {
+                decoder = &l2Decoder;
+            }
             else if (frame.header.Layer == LAYER1)
             {
                 decoder = &l1Decoder;
@@ -203,12 +211,14 @@ int main(int argc, char **argv)
             ma_pcm_rb_init(ma_format_f32, ctx.channels, rbFrames, nullptr, nullptr, &ctx.ringBuffer);
 
             ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+            cfg.playback.channelMixMode = ma_channel_mix_mode_simple;
             cfg.playback.format   = ma_format_f32;
             cfg.playback.channels = ctx.channels;
             cfg.sampleRate        = frame.header.SampleRate;
             cfg.dataCallback      = audioDataCallback;
             cfg.pUserData         = &ctx;
 
+            printf("Opening audio device (%d, %d)\n", cfg.playback.channels, cfg.sampleRate);
             if (ma_device_init(nullptr, &cfg, &device) != MA_SUCCESS ||
                 ma_device_start(&device) != MA_SUCCESS)
             {
@@ -217,6 +227,18 @@ int main(int argc, char **argv)
                 munmap(const_cast<uint8_t *>(mapped), fileSize);
                 return 1;
             }
+
+            float vol = 0.0f;
+            ma_device_get_master_volume(&device, &vol);
+            printf("miniaudio master volume: %.3f\n", vol);
+
+            printf("fmt=%d internalFmt=%d ch=%u internalCh=%u rate=%u internalRate=%u\n",
+                static_cast<int>(device.playback.format),
+                static_cast<int>(device.playback.internalFormat),
+                device.playback.channels,
+                device.playback.internalChannels,
+                device.sampleRate,
+                device.playback.internalSampleRate);
             deviceStarted = true;
         }
 

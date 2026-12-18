@@ -69,6 +69,7 @@ CORE_SRCS := \
 	src/header.cpp \
 	src/huffman.cpp \
 	src/layer1decoder.cpp \
+	src/layer2decoder.cpp \
 	src/layer3decoder.cpp \
 	src/maindatabuffer.cpp \
 	src/mpegaudioframeextractor.cpp \
@@ -82,10 +83,10 @@ CORE_SRCS := \
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(CORE_SRCS))
 CORE_DEPS := $(CORE_OBJS:.o=.d)
 
-TOOLS := $(BUILD_DIR)/mp3decode $(BUILD_DIR)/mp3play
+TOOLS := $(BUILD_DIR)/mp3decode $(BUILD_DIR)/mp3play $(BUILD_DIR)/checkpeaks
 
 .DEFAULT_GOAL := help
-.PHONY: help all lib tools mp3decode mp3play check vec-report test clean
+.PHONY: help all lib tools mp3decode mp3play checkpeaks check vec-report test clean
 
 help:
 	@echo "AudioEnlightenment Build Targets:"
@@ -95,6 +96,7 @@ help:
 	@echo "  make tools       Build all CLI tools ($(TOOLS))"
 	@echo "  make mp3decode   Build WAV decoder CLI ($(BUILD_DIR)/mp3decode)"
 	@echo "  make mp3play     Build miniaudio player CLI ($(BUILD_DIR)/mp3play)"
+	@echo "  make checkpeaks  Build peak/RMS checker CLI ($(BUILD_DIR)/checkpeaks)"
 	@echo "  make check       Run syntax-only check on core sources"
 	@echo "  make vec-report  Force rebuild with compiler vectorization remarks"
 	@echo "  make test        Build and run test suite (when tests/*.cpp exist)"
@@ -111,6 +113,7 @@ help:
 	@echo "  make all SIMD=0"
 	@echo "  make vec-report"
 	@echo "  make mp3play OPT=-O3"
+	@echo "  make checkpeaks"
 
 all: lib tools
 
@@ -141,6 +144,11 @@ mp3play: $(BUILD_DIR)/mp3play
 
 $(BUILD_DIR)/mp3play: $(LIB_NAME) tools/mp3play/mp3play.cpp $(MINIAUDIO_HDR)
 	$(CXX) $(CXXFLAGS) $(MINIAUDIO_INC) tools/mp3play/mp3play.cpp $(LIB_NAME) $(LDFLAGS) $(AUDIO_LDFLAGS) -o $@
+
+checkpeaks: $(BUILD_DIR)/checkpeaks
+
+$(BUILD_DIR)/checkpeaks: $(LIB_NAME) tools/checkpeaks.cpp
+	$(CXX) $(CXXFLAGS) tools/checkpeaks.cpp $(LIB_NAME) $(LDFLAGS) -o $@
 
 check:
 	$(CXX) $(STD) $(WARN) $(INCLUDES) $(SIMD_FLAGS) -fsyntax-only $(CORE_SRCS)
