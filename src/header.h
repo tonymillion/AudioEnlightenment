@@ -32,6 +32,32 @@
 #include <stdint.h>
 #include "bitstream.h"
 
+constexpr const char* kLayerNames[] = {
+    "LAYER1",
+    "LAYER2",
+    "LAYER3",
+};
+
+constexpr const char* kMpegVersionNames[] = {
+    "MPEG1",
+    "MPEG2",
+    "MPEG25",
+};
+
+constexpr const char* kModeNames[] = {
+    "STEREO",
+    "JOINT_STEREO",
+    "DUAL CHANNEL",
+    "MONO",
+};
+
+constexpr const char* kLayer3ModeExtNames[] = {
+    "STEREO",
+    "INTENSITY STEREO",
+    "MS STEREO",
+    "INTENSITY AND MS STEREO",
+};
+
 struct Header
 {
     uint32_t    MpegVersion;
