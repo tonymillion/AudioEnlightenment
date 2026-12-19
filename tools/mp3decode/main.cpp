@@ -13,7 +13,7 @@
 #include "layer1decoder.h"
 #include "layer2decoder.h"
 #include "layer3decoder.h"
-#include "layer3decoderv2.h"
+//#include "layer3decoderv2.h"
 #include "mpegaudioframeextractor.h"
 #include "synthesisfilter.h"
 #include "synthesisfilterv2.h"
@@ -118,6 +118,7 @@ static void printUsage(const char *progName)
             "Options:\n"
             "  -f, --format <pcm16|float32>   Output WAV format (default: pcm16)\n"
             "  -s, --synth  <ref|v2|simd>     Synthesis filter (default: simd)\n"
+            "  -S, --stereo                   Promote mono frames to dual-mono stereo\n"
             "  -h, --help                     Show this help message\n",
             progName);
 }
@@ -160,16 +161,18 @@ int main(int argc, char **argv)
 {
     OutputFormat outputFmt = OutputFormat_PCM16;
     SynthFilterType synthType = SynthFilter_SIMD;
+    bool forceStereo = false;
 
     static const struct option longOpts[] = {
         { "format", required_argument, nullptr, 'f' },
         { "synth",  required_argument, nullptr, 's' },
+        { "stereo", no_argument,       nullptr, 'S' },
         { "help",   no_argument,       nullptr, 'h' },
         { nullptr,  0,                 nullptr,  0  }
     };
 
     int opt = 0;
-    while ((opt = getopt_long(argc, argv, "f:s:h", longOpts, nullptr)) != -1)
+    while ((opt = getopt_long(argc, argv, "f:s:Sh", longOpts, nullptr)) != -1)
     {
         if (opt == 'f')
         {
@@ -208,6 +211,10 @@ int main(int argc, char **argv)
                 printUsage(argv[0]);
                 return 1;
             }
+        }
+        else if (opt == 'S')
+        {
+            forceStereo = true;
         }
         else if (opt == 'h')
         {
@@ -277,7 +284,7 @@ int main(int argc, char **argv)
     l1Decoder.setSynthesisFilters(filterLeft, filterRight);
     layer2decoder l2Decoder;
     l2Decoder.setSynthesisFilters(filterLeft, filterRight);
-    layer3decoderv2 l3Decoder;
+    layer3decoder l3Decoder;
     l3Decoder.setSynthesisFilters(filterLeft, filterRight);
 
     baseaudiolayerdecoder *decoder = nullptr;
@@ -419,7 +426,7 @@ int main(int argc, char **argv)
                     }
 
                     sampleRate = frame.header.SampleRate;
-                    channels   = static_cast<uint16_t>(frame.header.Channels);
+                    channels   = forceStereo ? 2 : static_cast<uint16_t>(frame.header.Channels);
 
                     printf("Decode Configuration:\n");
                     printf("  Input:        %s\n", inputPath);
@@ -438,6 +445,17 @@ int main(int argc, char **argv)
                 std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
 
                 totalDecodeSeconds += std::chrono::duration<double>(t1 - t0).count();
+
+                // Upmix mono -> dual-mono stereo in place (iterate backwards so we don't clobber)
+                if (forceStereo && frame.header.Channels == 1)
+                {
+                    for (int32_t i = static_cast<int32_t>(samples) - 1; i >= 0; i--)
+                    {
+                        float s = pcmFloat[i];
+                        pcmFloat[2 * i]     = s;
+                        pcmFloat[2 * i + 1] = s;
+                    }
+                }
 
                 uint32_t totalSamples = samples * channels;
                 for (uint32_t i = 0; i < totalSamples; i++)
