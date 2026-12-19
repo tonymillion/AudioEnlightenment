@@ -228,6 +228,63 @@ static const layer2decoder::AllocationTable kAllocTableB2d = {
     }
 };
 
+// ISO/IEC 13818-3 Layer II LSF (MPEG-2 / MPEG-2.5) allocation rows (Table B.2)
+// Subbands 0..3 (4-bit allocation): 0, 3, 5, 7, 9, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383
+static const layer2decoder::AllocEntry kRow4Bit_LSF[16] = {
+    { 0,     0, false, true },
+    { 5,     3, true,  true },
+    { 7,     5, true,  true },
+    { 3,     7, false, true },
+    { 10,    9, true,  true },
+    { 4,    15, false, true },
+    { 5,    31, false, true },
+    { 6,    63, false, true },
+    { 7,   127, false, true },
+    { 8,   255, false, true },
+    { 9,   511, false, true },
+    { 10, 1023, false, true },
+    { 11, 2047, false, true },
+    { 12, 4095, false, true },
+    { 13, 8191, false, true },
+    { 14, 16383, false, true }
+};
+
+// Subbands 4..10 (3-bit allocation): 0, 3, 5, 9, 15, 31, 63, 127
+static const layer2decoder::AllocEntry kRow3Bit_LSF[8] = {
+    { 0,     0, false, true },
+    { 5,     3, true,  true },
+    { 7,     5, true,  true },
+    { 10,    9, true,  true },
+    { 4,    15, false, true },
+    { 5,    31, false, true },
+    { 6,    63, false, true },
+    { 7,   127, false, true }
+};
+
+// Subbands 11..29 (2-bit allocation): 0, 3, 5, 9
+static const layer2decoder::AllocEntry kRow2Bit_LSF[4] = {
+    { 0,     0, false, true },
+    { 5,     3, true,  true },
+    { 7,     5, true,  true },
+    { 10,    9, true,  true }
+};
+
+// ISO/IEC 13818-3 Table B.2 LSF (sblimit = 30)
+static const layer2decoder::AllocationTable kAllocTableLSF = {
+    30,
+    { 4,4,4,4, 3,3,3,3,3,3,3, 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2, 0,0 },
+    {
+        kRow4Bit_LSF, kRow4Bit_LSF, kRow4Bit_LSF, kRow4Bit_LSF,
+        kRow3Bit_LSF, kRow3Bit_LSF, kRow3Bit_LSF, kRow3Bit_LSF,
+        kRow3Bit_LSF, kRow3Bit_LSF, kRow3Bit_LSF,
+        kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF,
+        kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF,
+        kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF,
+        kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF, kRow2Bit_LSF,
+        kRowUnused, kRowUnused
+    }
+};
+
 // MPEG-1 Layer II bitrate table (kbps) indexed by bitrate_index 1..14.
 static const uint32_t kLayer2BitratesKbps[15] = {
     0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384
@@ -273,6 +330,11 @@ void layer2decoder::reset(void)
 
 const layer2decoder::AllocationTable *layer2decoder::selectAllocationTable(const Frame &frame)
 {
+    if (frame.header.MpegVersion != MPEG1)
+    {
+        return &kAllocTableLSF;
+    }
+
     // WTF #2: Table B.2 headers list bitrates PER CHANNEL, not total frame bitrate.
     // Stereo/dual/joint frames have to divide total kbps by 2 before picking B.2a-B.2d.
     uint32_t brIdx = frame.header.BitrateIndex;
