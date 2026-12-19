@@ -107,7 +107,7 @@ static inline float dequantizeLayer1Sample(int32_t rawSample, uint16_t alloc, fl
     // ISO/IEC 11172-3 Layer I sample reconstruction:
     // s'' = (2^n / (2^n - 1)) * (s''' + 1 / 2^(n-1))
     // where s''' has inverted MSB in [-1, 1 - 2^(1-n)]
-    int32_t signedCentered = (rawSample ^ half) - half;
+    int32_t signedCentered = rawSample - half;
     float fHalf = (float)half;
     float sThreePrime = (float)signedCentered / fHalf;
     float sTwoPrime = ((float)levels / (float)(levels - 1)) * (sThreePrime + (1.0f / fHalf));
