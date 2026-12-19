@@ -140,8 +140,8 @@ $(LIB_NAME): $(CORE_OBJS)
 
 mp3decode: $(BUILD_DIR)/mp3decode
 
-$(BUILD_DIR)/mp3decode: $(LIB_NAME) tools/mp3decode/main.cpp
-	$(CXX) $(CXXFLAGS) tools/mp3decode/main.cpp $(LIB_NAME) $(LDFLAGS) -o $@
+$(BUILD_DIR)/mp3decode: $(LIB_NAME) tools/mp3decode/mp3decode.cpp
+	$(CXX) $(CXXFLAGS) tools/mp3decode/mp3decode.cpp $(LIB_NAME) $(LDFLAGS) -o $@
 
 mp3play: $(BUILD_DIR)/mp3play
 
