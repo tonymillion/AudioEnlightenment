@@ -52,15 +52,15 @@ endif
 CXXFLAGS ?= $(STD) $(OPT) $(WARN) $(INCLUDES) $(SIMD_FLAGS) $(VEC_FLAGS)
 LDFLAGS  ?= -lm
 
-# Platform audio/threading flags for miniaudio (mp3play)
+# Platform audio/threading flags for miniaudio (mp3play / mp3reverse)
 AUDIO_LDFLAGS := -lpthread
 ifeq ($(UNAME_S),Linux)
 	AUDIO_LDFLAGS += -ldl
 endif
 
-BUILD_DIR   := build
-LIB_NAME    := $(BUILD_DIR)/libaudioenlightenment.a
-CONFIG_ID   := simd$(SIMD)_opt$(subst -,,$(OPT))_vec$(VEC_REPORT)
+BUILD_DIR    := build
+LIB_NAME     := $(BUILD_DIR)/libaudioenlightenment.a
+CONFIG_ID    := simd$(SIMD)_opt$(subst -,,$(OPT))_vec$(VEC_REPORT)
 CONFIG_STAMP := $(BUILD_DIR)/.cfg_$(CONFIG_ID)
 
 CORE_SRCS := \
@@ -84,10 +84,10 @@ CORE_SRCS := \
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(CORE_SRCS))
 CORE_DEPS := $(CORE_OBJS:.o=.d)
 
-TOOLS := $(BUILD_DIR)/mp3decode $(BUILD_DIR)/mp3play $(BUILD_DIR)/checkpeaks
+TOOLS := $(BUILD_DIR)/mp3decode $(BUILD_DIR)/mp3play $(BUILD_DIR)/mp3reverse $(BUILD_DIR)/checkpeaks
 
 .DEFAULT_GOAL := help
-.PHONY: help all lib tools mp3decode mp3play checkpeaks check vec-report test clean
+.PHONY: help all lib tools mp3decode mp3play mp3reverse checkpeaks check vec-report test clean
 
 help:
 	@echo "AudioEnlightenment Build Targets:"
@@ -97,6 +97,7 @@ help:
 	@echo "  make tools       Build all CLI tools ($(TOOLS))"
 	@echo "  make mp3decode   Build WAV decoder CLI ($(BUILD_DIR)/mp3decode)"
 	@echo "  make mp3play     Build miniaudio player CLI ($(BUILD_DIR)/mp3play)"
+	@echo "  make mp3reverse  Build reverse player CLI ($(BUILD_DIR)/mp3reverse)"
 	@echo "  make checkpeaks  Build peak/RMS checker CLI ($(BUILD_DIR)/checkpeaks)"
 	@echo "  make check       Run syntax-only check on core sources"
 	@echo "  make vec-report  Force rebuild with compiler vectorization remarks"
@@ -114,6 +115,7 @@ help:
 	@echo "  make all SIMD=0"
 	@echo "  make vec-report"
 	@echo "  make mp3play OPT=-O3"
+	@echo "  make mp3reverse"
 	@echo "  make checkpeaks"
 
 all: lib tools
@@ -145,6 +147,11 @@ mp3play: $(BUILD_DIR)/mp3play
 
 $(BUILD_DIR)/mp3play: $(LIB_NAME) tools/mp3play/mp3play.cpp $(MINIAUDIO_HDR)
 	$(CXX) $(CXXFLAGS) $(MINIAUDIO_INC) tools/mp3play/mp3play.cpp $(LIB_NAME) $(LDFLAGS) $(AUDIO_LDFLAGS) -o $@
+
+mp3reverse: $(BUILD_DIR)/mp3reverse
+
+$(BUILD_DIR)/mp3reverse: $(LIB_NAME) tools/mp3reverse/mp3reverse.cpp $(MINIAUDIO_HDR)
+	$(CXX) $(CXXFLAGS) $(MINIAUDIO_INC) tools/mp3reverse/mp3reverse.cpp $(LIB_NAME) $(LDFLAGS) $(AUDIO_LDFLAGS) -o $@
 
 checkpeaks: $(BUILD_DIR)/checkpeaks
 
