@@ -18,6 +18,7 @@ protected:
     uint8_t     BitReservoir[BITRESERVOIR_SIZE];
 
     uint32_t    BitReservoirBytes;
+    uint32_t    m_frameStart;
 
 public:
     MainDataBuffer() { Reset(); }

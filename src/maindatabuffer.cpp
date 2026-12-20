@@ -9,7 +9,7 @@
 bool MainDataBuffer::adddata(const uint8_t * inbuf, uint32_t nSlots, uint32_t mainDataBegin)
 {
     // Rejects null pointers or impossibly large frames immediately and resets state cleanly.
-     if (!inbuf || nSlots > BITRESERVOIR_SIZE)
+    if(!inbuf || nSlots > BITRESERVOIR_SIZE)
     {
         Reset();
         return false;
@@ -17,23 +17,29 @@ bool MainDataBuffer::adddata(const uint8_t * inbuf, uint32_t nSlots, uint32_t ma
 
     if(BitReservoirBytes >= mainDataBegin)
     {
-        // Prevents memcpy past BITRESERVOIR_SIZE (2048) if a corrupted 
-        // SideInfo claims an out-of-range mainDataBegin + nSlots combination.
-        if(mainDataBegin + nSlots > BITRESERVOIR_SIZE)
+        // Retain up to 511 bytes of prior reservoir history (max 9-bit main_data_begin)
+        // so subsequent frames can still reach back past small/zero-backstep frames.
+        const uint32_t maxHistory = 511;
+        if (BitReservoirBytes > maxHistory)
+        {
+            memmove(BitReservoir, BitReservoir + (BitReservoirBytes - maxHistory), maxHistory);
+            BitReservoirBytes = maxHistory;
+        }
+
+        if (BitReservoirBytes + nSlots > BITRESERVOIR_SIZE)
         {
             Reset();
             return false;
         }
 
-        // adequate "old" main data available (i.e. bit reservoir)
-        memmove(BitReservoir, BitReservoir + BitReservoirBytes - mainDataBegin, mainDataBegin);
-        memcpy(BitReservoir + mainDataBegin, inbuf, nSlots);
-        BitReservoirBytes = mainDataBegin + nSlots;
+        m_frameStart = BitReservoirBytes - mainDataBegin;
+        memcpy(BitReservoir + BitReservoirBytes, inbuf, nSlots);
+        BitReservoirBytes += nSlots;
     }
     else
     {
         // not enough data in bit reservoir from previous frames (perhaps starting in middle of file)
-        if(BitReservoirBytes + nSlots > BITRESERVOIR_SIZE)
+        if (BitReservoirBytes + nSlots > BITRESERVOIR_SIZE)
         {
             uint32_t keep = BITRESERVOIR_SIZE - nSlots;
             memmove(BitReservoir, BitReservoir + BitReservoirBytes - keep, keep);
@@ -42,6 +48,7 @@ bool MainDataBuffer::adddata(const uint8_t * inbuf, uint32_t nSlots, uint32_t ma
 
         memcpy(BitReservoir + BitReservoirBytes, inbuf, nSlots);
         BitReservoirBytes += nSlots;
+        m_frameStart = 0;
 
         return false;
     }
@@ -51,29 +58,18 @@ bool MainDataBuffer::adddata(const uint8_t * inbuf, uint32_t nSlots, uint32_t ma
 
 uint32_t MainDataBuffer::getMainDataBytes(void)
 {
-    return BitReservoirBytes;
+    return (BitReservoirBytes >= m_frameStart) ? (BitReservoirBytes - m_frameStart) : 0;
 }
 
 bool MainDataBuffer::ExtractBytes(uint8_t * pBuffer, uint32_t bytes)
 {
-    if(bytes > BitReservoirBytes)
+    uint32_t available = getMainDataBytes();
+    if (bytes > available)
     {
-        // more than is in the buffer ZOMG
-        // what we do in this situation is actually copy to
-        // (pBuffer + bytes) - mainDataBytes
-        // and zeromem(pBuffer, bytes - mainDataBytes;
-
-        // in reality what this will do is set the mp3 data
-        // to 0 untill its at the point where it can be decoded
-
-        // which means scalefactors and stuff will be 0 along
-        // with huffman data - which hopefully wont explode
-        // we will return false to let the caller know it wasn't
-        // a complete success!
         return false;
     }
 
-    memcpy(pBuffer, BitReservoir, bytes);
+    memcpy(pBuffer, BitReservoir + m_frameStart, bytes);
     return true;
 }
 
@@ -82,4 +78,5 @@ void MainDataBuffer::Reset()
 {
     memset(BitReservoir, 0, BITRESERVOIR_SIZE);
     BitReservoirBytes = 0;
+    m_frameStart = 0;
 }
