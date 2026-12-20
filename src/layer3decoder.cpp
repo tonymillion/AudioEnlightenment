@@ -471,40 +471,50 @@ void layer3decoder::DecodeScaleFactorsMPEG2(const SideInfo & si, int ch, int gr)
         }
     }
 
+    // --- line 474 (keep) ---
     if( (si.grinf[gr][ch].WindowSwitchingFlag == 1) && (si.grinf[gr][ch].BlockType == 2))
     {
         if(si.grinf[gr][ch].MixedBlockFlag)
         {
-            int sfb = 0;
-            for(int i = 0; i < nfsbtable[index1][index2][index3][0]; i++)
+            int longSfb = 0;
+            int shortSfb = 3;
+            int window = 0;
+
+            for(int j = 0; j < 4; j++)
             {
-                Scalefac_Long[gr][ch][sfb] = (slen[0] > 0) ? br.getbits(slen[0]) : 0;
+                uint32_t maxVal = (slen[j] > 0) ? ((1u << slen[j]) - 1u) : 255u;
 
-                if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt == 3)) )
-                    is_max[gr][ch][sfb] = (1 << slen[0]) - 1;
-
-                sfb++;
-            }
-
-            sfb = 3;
-            for(int j = 1; j < 4; j++)
-            {
                 for(int i = 0; i < nfsbtable[index1][index2][index3][j]; i++)
                 {
-                    for(int window = 0; window < 3; window++)
+                    uint32_t val = (slen[j] > 0) ? br.getbits(slen[j]) : 0;
+
+                    if (longSfb < 6)
                     {
-                        Scalefac_Short[gr][ch][sfb][window] = (slen[j] > 0) ? br.getbits(slen[j]) : 0;
+                        Scalefac_Long[gr][ch][longSfb] = val;
+                        if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt == 3)) )
+                            is_max[gr][ch][longSfb] = maxVal;
+                        longSfb++;
                     }
-
-                    if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt == 3)) )
-                        is_max[gr][ch][sfb] = (1 << slen[j]) - 1;
-
-                    sfb++;
+                    else
+                    {
+                        Scalefac_Short[gr][ch][shortSfb][window] = val;
+                        window++;
+                        if(window > 2)
+                        {
+                            if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt == 3)) )
+                                is_max_short[gr][ch][shortSfb] = maxVal;
+                            window = 0;
+                            shortSfb++;
+                        }
+                    }
                 }
             }
 
-            for(int window = 0; window < 3; window++)
-                Scalefac_Short[gr][ch][12][window] = 0;
+            for(int w = 0; w < 3; w++)
+                Scalefac_Short[gr][ch][12][w] = 0;
+
+            if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt == 3)) )
+                is_max_short[gr][ch][12] = 255;
         }
         else
         {
@@ -524,19 +534,22 @@ void layer3decoder::DecodeScaleFactorsMPEG2(const SideInfo & si, int ch, int gr)
                     if(window > 2)
                     {
                         if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt==3)) )
-                            is_max[gr][ch][sfb] = (1<<slen[j])-1;
+                            is_max_short[gr][ch][sfb] = (slen[j] > 0) ? ((1 << slen[j]) - 1) : 255;
 
                         window = 0;
                         sfb++;
                     }
-
                 }
             }
 
             for(window=0; window<3; window++)
                 Scalefac_Short[gr][ch][12][window] = 0;
+
+            if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt == 3)) )
+                is_max_short[gr][ch][12] = 255;
         }
     }
+    // --- line 549 (keep) ---
     else
     {
         int sfb = 0;
@@ -551,13 +564,15 @@ void layer3decoder::DecodeScaleFactorsMPEG2(const SideInfo & si, int ch, int gr)
                     Scalefac_Long[gr][ch][sfb] = 0;
 
                 if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt==3)) )
-                    is_max[gr][ch][sfb] = (1<<slen[j])-1;
+                    is_max[gr][ch][sfb] = (slen[j] > 0) ? ((1 << slen[j]) - 1) : 255;  // <-- was line 554
 
                 sfb++;
             }
         }
         Scalefac_Long[gr][ch][21] = 0;
         Scalefac_Long[gr][ch][22] = 0;
+        if( (m_MpegVer != MPEG1) && ((m_ModeExt == 1) || (m_ModeExt == 3)) )
+            is_max[gr][ch][21] = 255;
     }
 }
 
@@ -597,18 +612,43 @@ bool layer3decoder::ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si)
         m_MixedBandLimit[ch] = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[6];
     }
 
-    if( (si.grinf[gr][ch].WindowSwitchingFlag) && (si.grinf[gr][ch].BlockType == BLOCKTYPE_3WIN) )
+    if(si.grinf[gr][ch].WindowSwitchingFlag)
     {
-        Region1 = m_MixedBandLimit[ch];
+        if (si.grinf[gr][ch].BlockType == BLOCKTYPE_3WIN)
+        {
+            if (si.grinf[gr][ch].MixedBlockFlag && m_MpegVer != MPEG1)
+            {
+                Region1 = m_MixedBandLimit[ch] +
+                          2 * (sfBandIndex[m_MpegVer][m_SampleFrequency].Short[4] -
+                               sfBandIndex[m_MpegVer][m_SampleFrequency].Short[3]);
+            }
+            else
+            {
+                Region1 = m_MixedBandLimit[ch];
+            }
+        }
+        else
+        {
+            // Start (1) or Stop (3) block: region0_count = 7 -> Long[8]
+            Region1 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[8];
+        }
         Region2 = 576;
     }
     else
     {
-        Region1 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[si.grinf[gr][ch].Region0Count + 1];
-        Region2 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[si.grinf[gr][ch].Region0Count + si.grinf[gr][ch].Region1Count + 2];
+        uint32_t r1Idx = si.grinf[gr][ch].Region0Count + 1;
+        uint32_t r2Idx = si.grinf[gr][ch].Region0Count + si.grinf[gr][ch].Region1Count + 2;
+        if (r1Idx > 22) r1Idx = 22;
+        if (r2Idx > 22) r2Idx = 22;
+        Region1 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[r1Idx];
+        Region2 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[r2Idx];
     }
 
-    while(index < (si.grinf[gr][ch].BigValues * 2))
+    uint32_t bigValuesEnd = si.grinf[gr][ch].BigValues * 2;
+    if (bigValuesEnd > 576)
+        bigValuesEnd = 576;
+
+    while(index < bigValuesEnd)
     {
         if(index < Region1)
         {
@@ -671,6 +711,8 @@ bool layer3decoder::ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si)
                 index=0;
                 goto quick_return;
             }
+            if (br.getBitOffset() > Part23End)
+                break;
 
             index += 4;
         }
@@ -685,6 +727,8 @@ bool layer3decoder::ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si)
                 index=0;
                 goto quick_return;
             }
+            if (br.getBitOffset() > Part23End)
+                break;
 
             index += 4;
         }
@@ -840,7 +884,9 @@ void layer3decoder::Reorder(uint32_t ch, uint32_t gr, const SideInfo & si)
                 xrr[ch][index] = xr[ch][index];
             }
 
-            ScaleFactorBand = (m_MpegVer == MPEG1) ? 4 : 3;
+            //ScaleFactorBand = (m_MpegVer == MPEG1) ? 4 : 3;
+            // line 854: change from `(m_MpegVer == MPEG1) ? 4 : 3;` to:
+            ScaleFactorBand = 3;
         }
 
         /* short block, reorder everything  */
@@ -916,7 +962,7 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
     int is_valid[576];
     float   is_ratio[576];  // intensity stereo left / right ratio
 
-    int     intensity_scale = (si.grinf[gr][0].ScalefacCompress % 2);
+    int     intensity_scale = (si.grinf[gr][1].ScalefacCompress % 2);
 
     if(I_Stereo)
     {
@@ -925,19 +971,64 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
             is_valid[index] = 0;
 
 
+        // --- replace lines 939-1067 with: ---
         if(si.grinf[gr][0].WindowSwitchingFlag && (si.grinf[gr][0].BlockType == BLOCKTYPE_3WIN))
         {
-            if(si.grinf[gr][0].MixedBlockFlag)
+            const int shortStartSfb = si.grinf[gr][0].MixedBlockFlag ? 3 : 0;
+            int startShort[3];
+
+            for (int window = 0; window < 3; window++)
+            {
+                int lastBand = shortStartSfb - 1;
+                for (int sfb = 12; sfb >= shortStartSfb; sfb--)
+                {
+                    int band_start = sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb] * 3;
+                    int windowsize = sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb + 1] -
+                                     sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb];
+                    bool nonZeroFound = false;
+                    for (int w = 0; w < windowsize; w++)
+                    {
+                        if (xrr[1][band_start + window + 3 * w] != 0.0f)
+                        {
+                            nonZeroFound = true;
+                            break;
+                        }
+                    }
+                    if (nonZeroFound)
+                    {
+                        lastBand = sfb;
+                        break;
+                    }
+                }
+                startShort[window] = lastBand + 1;
+            }
+
+            if (si.grinf[gr][0].MixedBlockFlag &&
+                startShort[0] == 3 && startShort[1] == 3 && startShort[2] == 3)
             {
                 int longEnd = (m_MpegVer == MPEG1) ? 8 : 6;
-                int startLong = 0;
-                while (startLong < longEnd &&
-                       sfBandIndex[m_MpegVer][m_SampleFrequency].Long[startLong] < m_NonZero[1])
+                int lastLongBand = -1;
+                for (int sfb = longEnd - 1; sfb >= 0; sfb--)
                 {
-                    startLong++;
+                    int bStart = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb];
+                    int bEnd   = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb + 1];
+                    bool nonZeroFound = false;
+                    for (int i = bStart; i < bEnd; i++)
+                    {
+                        if (xrr[1][i] != 0.0f)
+                        {
+                            nonZeroFound = true;
+                            break;
+                        }
+                    }
+                    if (nonZeroFound)
+                    {
+                        lastLongBand = sfb;
+                        break;
+                    }
                 }
 
-                for (int sfb = startLong; sfb < longEnd; sfb++)
+                for (int sfb = lastLongBand + 1; sfb < longEnd; sfb++)
                 {
                     int i = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb];
                     int windowsize = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb + 1] - i;
@@ -947,7 +1038,7 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
                     {
                         if (m_MpegVer == MPEG1)
                         {
-                            if (is_pos != 7)
+                            if (is_pos < 7)
                             {
                                 is_ratio[i] = TanPi12Table[is_pos];
                                 is_valid[i] = 1;
@@ -966,99 +1057,73 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
                         i++;
                     }
                 }
+            }
 
-                uint32_t startShort = 3;
-                while (startShort < 13 &&
-                       (uint32_t)(sfBandIndex[m_MpegVer][m_SampleFrequency].Short[startShort] * 3) < m_NonZero[1])
+            for (int window = 0; window < 3; window++)
+            {
+                for (int sfb = startShort[window]; sfb < 13; sfb++)
                 {
-                    startShort++;
-                }
-
-                for (int sfb = startShort; sfb < 13; sfb++)
-                {
+                    int band_start = sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb] * 3;
                     int windowsize = sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb + 1] -
                                      sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb];
-
-                    for (int window = 0; window < 3; window++)
+                    uint32_t max_pos;
+                    if (sfb == 12)
                     {
-                        int sfb_start = sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb] * 3 + windowsize * window;
-                        int sfb_stop  = sfb_start + windowsize;
-
-                        for (int i = sfb_start; i < sfb_stop; i++)
+                        if (startShort[window] < 12)
                         {
-                            is_pos = Scalefac_Short[gr][1][sfb][window];
+                            is_pos  = Scalefac_Short[gr][1][11][window];
+                            max_pos = is_max_short[gr][1][11];
+                        }
+                        else
+                        {
+                            is_pos  = (m_MpegVer == MPEG1) ? 3 : 0;
+                            max_pos = 255;
+                        }
+                    }
+                    else
+                    {
+                        is_pos  = Scalefac_Short[gr][1][sfb][window];
+                        max_pos = is_max_short[gr][1][sfb];
+                    }
 
-                            if (m_MpegVer == MPEG1)
+                    for (int w = 0; w < windowsize; w++)
+                    {
+                        int i = band_start + window + 3 * w;
+
+                        if (m_MpegVer == MPEG1)
+                        {
+                            if (is_pos < 7)
                             {
-                                if (is_pos != 7)
-                                {
-                                    is_ratio[i] = TanPi12Table[is_pos];
-                                    is_valid[i] = 1;
-                                }
+                                is_ratio[i] = TanPi12Table[is_pos];
+                                is_valid[i] = 1;
                             }
-                            else
+                        }
+                        else
+                        {
+                            if (is_pos != max_pos)
                             {
-                                if (is_pos != is_max[gr][1][sfb])
-                                {
-                                    float k = IntensityK[intensity_scale][is_pos];
-                                    kl[i] = (is_pos & 1) ? k : 1.0f;
-                                    kr[i] = (is_pos & 1) ? 1.0f : k;
-                                    is_valid[i] = 1;
-                                }
+                                float k = IntensityK[intensity_scale][is_pos];
+                                kl[i] = (is_pos & 1) ? k : 1.0f;
+                                kr[i] = (is_pos & 1) ? 1.0f : k;
+                                is_valid[i] = 1;
                             }
                         }
                     }
                 }
             }
-            else
-            {
-                uint32_t startband = 0;
-                while((uint32_t)(sfBandIndex[m_MpegVer][m_SampleFrequency].Short[startband]*3) < m_NonZero[1])
-                    startband ++;
 
-                for(int sfb=startband; sfb<13; sfb++)
-                {
-                    int windowsize = sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb+1] - sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb];
-
-                    for(int window=0; window<3; window++)
-                    {
-                        int sfb_start = sfBandIndex[m_MpegVer][m_SampleFrequency].Short[sfb]*3 + windowsize*window;
-                        int sfb_stop = sfb_start + windowsize;
-
-                        for(int i = sfb_start; i < sfb_stop; i++)
-                        {
-                            is_pos = Scalefac_Short[gr][1][ sfb ][window];
-
-                            if(m_MpegVer == MPEG1)
-                            {
-                                if (is_pos != 7)
-                                {
-                                    is_ratio[ i ] = TanPi12Table[ is_pos ];
-                                    is_valid[ i ] = 1;
-                                }
-                            }
-                            else
-                            {
-                                if(is_pos != is_max[gr][1][ sfb ] )
-                                {
-                                    float k = IntensityK[intensity_scale][is_pos];
-                                    kl[i] = (is_pos & 1) ? k : 1.0f;
-                                    kr[i] = (is_pos & 1) ? 1.0f : k;
-                                    is_valid[i] = 1;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
         else
         {
             int i;
 
+           uint32_t lastNonZero = m_NonZero[1];
+            while (lastNonZero > 0 && is[1][lastNonZero - 1] == 0)
+                lastNonZero--;
+
             int startband = 0;
 
-            while(sfBandIndex[m_MpegVer][m_SampleFrequency].Long[startband] < m_NonZero[1])
+            while(sfBandIndex[m_MpegVer][m_SampleFrequency].Long[startband] < lastNonZero)
                 startband ++;
 
             for(int sfb = startband; sfb<22; sfb++)
@@ -1067,13 +1132,31 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
 
                 int windowsize = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb+1] - sfBandIndex[m_MpegVer][m_SampleFrequency].Long[sfb];
 
+                uint32_t max_pos;
+                if (sfb == 21)
+                {
+                    if (startband < 21)
+                    {
+                        is_pos  = Scalefac_Long[gr][1][20];
+                        max_pos = is_max[gr][1][20];
+                    }
+                    else
+                    {
+                        is_pos  = (m_MpegVer == MPEG1) ? 3 : 0;
+                        max_pos = 255;
+                    }
+                }
+                else
+                {
+                    is_pos  = Scalefac_Long[gr][1][sfb];
+                    max_pos = is_max[gr][1][sfb];
+                }
+
                 for(int w=0; w<windowsize; w++)
                 {
-                    is_pos = Scalefac_Long[gr][1][ sfb ];
-
                     if(m_MpegVer == MPEG1)
                     {
-                        if (is_pos != 7)
+                        if (is_pos < 7)
                         {
                             is_ratio[ i ] = TanPi12Table[ is_pos ];
                             is_valid[ i ] = 1;
@@ -1081,7 +1164,7 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
                     }
                     else
                     {
-                        if(is_pos != is_max[gr][1][ sfb ] )
+                        if(is_pos != max_pos)
                         {
                             float k = IntensityK[intensity_scale][is_pos];
                             kl[i] = (is_pos & 1) ? k : 1.0f;
@@ -1093,6 +1176,7 @@ void layer3decoder::Stereo(uint32_t gr, const SideInfo & si)
                     i++;
                 }
             }
+
         }
 
         // process the intensity stere stuff
@@ -1142,9 +1226,10 @@ void layer3decoder::AntiAlias(uint32_t ch, uint32_t gr, const SideInfo & si)
 {
     uint32_t sb_amount;
 
-    if(si.grinf[gr][ch].BlockType != BLOCKTYPE_3WIN)
+    // lines 1162-1165: change condition + 558 -> 576:
+    if(!(si.grinf[gr][ch].WindowSwitchingFlag && si.grinf[gr][ch].BlockType == BLOCKTYPE_3WIN))
     {
-        sb_amount = 558;    // antialias the full stectrum
+        sb_amount = 576;    // antialias the full spectrum (sb = 18 .. 558)
     }
     else
     {
@@ -1176,7 +1261,6 @@ void layer3decoder::AntiAlias(uint32_t ch, uint32_t gr, const SideInfo & si)
             xrr[ch][src_idx2] = (xrr[ch][src_idx2] * Cs[i]) + (temp * Ca[i]);
         }
     }
-
 }
 
 void layer3decoder::FreqencyInverse(uint32_t ch)
@@ -1416,8 +1500,7 @@ void layer3decoder::Hybrid(uint32_t ch, float *xfrom, float *xto, uint32_t block
 
     do
     {
-        bt = (windowswitching && mixedblock && (sb18 < 36)) ? 0 : blocktype;
-
+        bt = (windowswitching && mixedblock && (sb18 < m_MixedBandLimit[ch])) ? 0 : blocktype;
         IMDCT(&xfrom[sb18], rawout, bt);
 
         xto[sb]     = rawout[ 0] + prevblck[ch][sb18+0];
@@ -1544,6 +1627,10 @@ uint32_t layer3decoder::processFrame(float *toHere, const Frame &frame)
                 m_filter[0]->performSynthesis(&xir[0][ss], ptohere, 1);
                 ptohere+=32;
             }
+            for(uint32_t i=0; i<576; i++)
+                prevblck[1][i] = 0.0f;
+            if (m_filter[1])
+                m_filter[1]->reset();
         }
         else
         {

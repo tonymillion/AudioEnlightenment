@@ -36,6 +36,7 @@ protected:
     uint32_t    Scalefac_Long[MAXGR][MAXCH][23];
     uint32_t    Scalefac_Short[MAXGR][MAXCH][13][3];
     uint32_t    is_max[MAXGR][MAXCH][23];
+    uint32_t    is_max_short[MAXGR][MAXCH][13];
     uint32_t    m_PreFlag[MAXGR][MAXCH];
 
     alignas(16) float       kl[576];
