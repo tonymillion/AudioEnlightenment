@@ -15,7 +15,10 @@
 
 enum SyncStatus
 {
-    SyncStatus_Success = 0,
+    SyncStatus_FrameTooLarge  = -3,
+    SyncStatus_Layer3CRCError = -2,
+    SyncStatus_SideInfoError  = -1,
+    SyncStatus_Success        = 0,
     SyncStatus_NeedMoreData,
     SyncStatus_NotEnoughBRV,
     SyncStatus_Xing,

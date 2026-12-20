@@ -128,8 +128,8 @@ SyncResult MpegAudioFrameExtractor::syncNextFrame(Frame &outFrame)
     {
         if (candidateHeader.AudioDataSize > MAX_FRAME_DATA_SIZE - 4)
         {
-            pBuf = pFrameStart + 1;
-            return { SyncStatus_NotEnoughBRV, (uint32_t)(pBuf - pThisTime) };
+            pBuf = m_hasSyncedHeader ? (pFrameStart + candidateHeader.TotalFrameSize) : (pFrameStart + 1);
+            return { SyncStatus_FrameTooLarge, (uint32_t)(pBuf - pThisTime) };
         }
 
         m_streamHeader    = candidateHeader;
@@ -156,15 +156,31 @@ SyncResult MpegAudioFrameExtractor::syncNextFrame(Frame &outFrame)
         crc16UpdateBytes(&outFrame.computedCRC, pBuf, candidateHeader.SideInfoSize);
         if (!crc16Verify(outFrame.computedCRC, outFrame.crc))
         {
-            pBuf = pFrameStart + 1;
-            return { SyncStatus_NotEnoughBRV, (uint32_t)(pBuf - pThisTime) };
+            if (m_hasSyncedHeader)
+            {
+                mdb.Reset();
+                pBuf = pFrameStart + candidateHeader.TotalFrameSize;
+            }
+            else
+            {
+                pBuf = pFrameStart + 1;
+            }
+            return { SyncStatus_Layer3CRCError, (uint32_t)(pBuf - pThisTime) };
         }
     }
 
     if (!decodeSideInfo(pBuf, candidateHeader, &outFrame.si))
     {
-        pBuf = pFrameStart + 1;
-        return { SyncStatus_NotEnoughBRV, (uint32_t)(pBuf - pThisTime) };
+        if (m_hasSyncedHeader)
+        {
+            mdb.Reset();
+            pBuf = pFrameStart + candidateHeader.TotalFrameSize;
+        }
+        else
+        {
+            pBuf = pFrameStart + 1;
+        }
+        return { SyncStatus_SideInfoError, (uint32_t)(pBuf - pThisTime) };
     }
     pBuf += candidateHeader.SideInfoSize;
 
@@ -183,6 +199,7 @@ SyncResult MpegAudioFrameExtractor::syncNextFrame(Frame &outFrame)
         m_streamHeader    = candidateHeader;
         m_hasSyncedHeader = true;
 
+        mdb.Reset();
         pBuf += candidateHeader.AudioDataSize;
         return { SyncStatus_Xing, (uint32_t)(pBuf - pThisTime) };
     }
@@ -209,7 +226,10 @@ SyncResult MpegAudioFrameExtractor::syncNextFrame(Frame &outFrame)
 
     uint32_t neededBytes = (p23total + 7) >> 3;
     if (neededBytes > MAX_FRAME_DATA_SIZE - 4)
-        return { SyncStatus_NotEnoughBRV, (uint32_t)(pBuf - pThisTime) };
+    {
+        mdb.Reset();
+        return { SyncStatus_FrameTooLarge, (uint32_t)(pBuf - pThisTime) };
+    }
 
     outFrame.header        = candidateHeader;
     outFrame.frameDataSize = neededBytes;
