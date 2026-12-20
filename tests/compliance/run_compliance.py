@@ -17,20 +17,35 @@ SKIP_VECTORS = {
     "l3-nonstandard-he_44_48khz.bit",
 }
 
-FORCE_STEREO_VECTORS = {
+RAW_VECTORS = {
     "l3-he_mode.bit",
 }
 
-def read_wav_f32(path):
+def read_wav_samples(path, fmt):
     with open(path, "rb") as f:
         data = f.read()
-    # Find 'data' chunk in WAV written by mp3decode -f float32
     idx = data.find(b"data")
     if idx < 0:
         return []
     size = int.from_bytes(data[idx + 4:idx + 8], "little")
+    payload = data[idx + 8:idx + 8 + size]
+    if fmt == "pcm16":
+        pcm = array.array("h")
+        pcm.frombytes(payload)
+        return [x / 32768.0 for x in pcm]
     pcm = array.array("f")
-    pcm.frombytes(data[idx + 8:idx + 8 + size])
+    pcm.frombytes(payload)
+    return pcm
+
+def read_raw_samples(path, fmt):
+    with open(path, "rb") as f:
+        payload = f.read()
+    if fmt == "pcm16":
+        pcm = array.array("h")
+        pcm.frombytes(payload)
+        return [x / 32768.0 for x in pcm]
+    pcm = array.array("f")
+    pcm.frombytes(payload)
     return pcm
 
 def read_ref_s16(path):
@@ -56,11 +71,16 @@ def score(dec, ref):
 
 def main():
     if len(sys.argv) < 2:
-        print(f"Usage: {sys.argv[0]} <path/to/minimp3/vectors> [synth: ref|v2|simd]")
+        print(f"Usage: {sys.argv[0]} <path/to/minimp3/vectors> [synth: ref|v2|simd] [fmt: float32|pcm16]")
         return 1
 
     vec_dir = sys.argv[1]
     synth = sys.argv[2] if len(sys.argv) > 2 else "simd"
+    fmt = sys.argv[3] if len(sys.argv) > 3 else "float32"
+    if fmt not in ("float32", "pcm16"):
+        print(f"Invalid format '{fmt}'. Expected 'float32' or 'pcm16'.")
+        return 1
+
     mp3decode = "./build/mp3decode"
 
     bits = sorted(f for f in os.listdir(vec_dir) if f.endswith(".bit"))
@@ -78,22 +98,23 @@ def main():
             if not os.path.exists(pcm_path) or os.path.getsize(pcm_path) == 0:
                 continue
 
-            wav_path = os.path.join(tmp, "out.wav")
-            cmd = [mp3decode, "-f", "float32", "-s", synth]
-            if name in FORCE_STEREO_VECTORS:
-                cmd.append("-S")
-            cmd.extend([bit_path, wav_path])
+            use_raw = name in RAW_VECTORS
+            out_path = os.path.join(tmp, "out.raw" if use_raw else "out.wav")
+            cmd = [mp3decode, "-f", fmt, "-s", synth]
+            if use_raw:
+                cmd.append("-r")
+            cmd.extend([bit_path, out_path])
 
             res = subprocess.run(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            if res.returncode != 0 or not os.path.exists(wav_path):
+            if res.returncode != 0 or not os.path.exists(out_path):
                 print(f"{name:<38} {'ERR':>9} {'-':>11} {'-':>11}  FAIL (decode)")
                 continue
 
-            dec = read_wav_f32(wav_path)
+            dec = read_raw_samples(out_path, fmt) if use_raw else read_wav_samples(out_path, fmt)
             ref = read_ref_s16(pcm_path)
             rms, max_err, n = score(dec, ref)
 

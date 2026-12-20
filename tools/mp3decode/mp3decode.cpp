@@ -119,6 +119,7 @@ static void printUsage(const char *progName)
             "  -f, --format <pcm16|float32>   Output WAV format (default: pcm16)\n"
             "  -s, --synth  <ref|v2|simd>     Synthesis filter (default: simd)\n"
             "  -S, --stereo                   Promote mono frames to dual-mono stereo\n"
+            "  -r, --raw                      Write raw PCM samples without a WAV header\n"
             "  -h, --help                     Show this help message\n",
             progName);
 }
@@ -162,17 +163,19 @@ int main(int argc, char **argv)
     OutputFormat outputFmt = OutputFormat_PCM16;
     SynthFilterType synthType = SynthFilter_SIMD;
     bool forceStereo = false;
+    bool rawOutput = false;
 
     static const struct option longOpts[] = {
         { "format", required_argument, nullptr, 'f' },
         { "synth",  required_argument, nullptr, 's' },
         { "stereo", no_argument,       nullptr, 'S' },
+        { "raw",    no_argument,       nullptr, 'r' },
         { "help",   no_argument,       nullptr, 'h' },
         { nullptr,  0,                 nullptr,  0  }
     };
 
     int opt = 0;
-    while ((opt = getopt_long(argc, argv, "f:s:Sh", longOpts, nullptr)) != -1)
+    while ((opt = getopt_long(argc, argv, "f:s:Srh", longOpts, nullptr)) != -1)
     {
         if (opt == 'f')
         {
@@ -216,6 +219,10 @@ int main(int argc, char **argv)
         {
             forceStereo = true;
         }
+        else if (opt == 'r')
+        {
+            rawOutput = true;
+        }
         else if (opt == 'h')
         {
             printUsage(argv[0]);
@@ -253,7 +260,10 @@ int main(int argc, char **argv)
     }
 
     // Placeholder 44-byte WAV header; patched once total sample count is known
-    writeWavHeader(outFile, 44100, 2, 0, outputFmt);
+    if (!rawOutput)
+    {
+        writeWavHeader(outFile, 44100, 2, 0, outputFmt);
+    }
 
     MpegAudioFrameExtractor extractor;
 
@@ -426,7 +436,7 @@ int main(int argc, char **argv)
                     }
 
                     sampleRate = frame.header.SampleRate;
-                    channels   = forceStereo ? 2 : static_cast<uint16_t>(frame.header.Channels);
+                    channels   = (forceStereo && !rawOutput) ? 2 : static_cast<uint16_t>(frame.header.Channels);
 
                     printf("Decode Configuration:\n");
                     printf("  Input:        %s\n", inputPath);
@@ -436,7 +446,10 @@ int main(int argc, char **argv)
                            channels,
                            frame.header.Bitrate / 1000);
                     printf("  Synth Filter: %s\n", synthFilterName(synthType));
-                    printf("  Output:       %s (%s)\n", outputPath, outputFormatName(outputFmt));
+                    printf("  Output:       %s (%s%s)\n",
+                           outputPath,
+                           outputFormatName(outputFmt),
+                           rawOutput ? ", raw" : "");
                     printf("\n");
                 }
 
@@ -447,7 +460,7 @@ int main(int argc, char **argv)
                 totalDecodeSeconds += std::chrono::duration<double>(t1 - t0).count();
 
                 // Upmix mono -> dual-mono stereo in place (iterate backwards so we don't clobber)
-                if (forceStereo && frame.header.Channels == 1)
+                if (forceStereo && !rawOutput && frame.header.Channels == 1)
                 {
                     for (int32_t i = static_cast<int32_t>(samples) - 1; i >= 0; i--)
                     {
@@ -457,7 +470,8 @@ int main(int argc, char **argv)
                     }
                 }
 
-                uint32_t totalSamples = samples * channels;
+                uint32_t frameChannels = rawOutput ? frame.header.Channels : channels;
+                uint32_t totalSamples = samples * frameChannels;
                 for (uint32_t i = 0; i < totalSamples; i++)
                 {
                     float absVal = std::fabs(pcmFloat[i]);
@@ -479,16 +493,19 @@ int main(int argc, char **argv)
                 {
                     for (uint32_t i = 0; i < totalSamples; i++)
                     {
-                        float s = pcmFloat[i] * 32767.0f;
+                        float s = pcmFloat[i] * 32768.0f;
                         if (s > 32767.0f)
                         {
-                            s = 32767.0f;
+                            pcm16[i] = 32767;
                         }
                         else if (s < -32768.0f)
                         {
-                            s = -32768.0f;
+                            pcm16[i] = -32768;
                         }
-                        pcm16[i] = static_cast<int16_t>(s);
+                        else
+                        {
+                            pcm16[i] = static_cast<int16_t>(std::lrintf(s));
+                        }
                     }
                     fwrite(pcm16, sizeof(int16_t), totalSamples, outFile);
                 }
@@ -528,8 +545,11 @@ int main(int argc, char **argv)
     }
 
     // Patch final WAV header with actual sample rate, channels, and total sample count
-    fseek(outFile, 0, SEEK_SET);
-    writeWavHeader(outFile, finalRate, finalChannels, totalSampleFrames, outputFmt);
+    if (!rawOutput)
+    {
+        fseek(outFile, 0, SEEK_SET);
+        writeWavHeader(outFile, finalRate, finalChannels, totalSampleFrames, outputFmt);
+    }
 
     fclose(outFile);
     fclose(inFile);
@@ -551,7 +571,7 @@ int main(int argc, char **argv)
     {
         bytesPerSample = sizeof(float);
     }
-    uint64_t wavDataBytes = static_cast<uint64_t>(totalSampleFrames) * static_cast<uint64_t>(finalChannels) * bytesPerSample;
+    uint64_t wavDataBytes = totalFloats * bytesPerSample;
     double wavDataMB = static_cast<double>(wavDataBytes) / (1024.0 * 1024.0);
 
     double decodeSpeedX = 0.0;
