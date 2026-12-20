@@ -99,8 +99,8 @@ int decodeSideInfo(const uint8_t * data, const Header & head, SideInfo * si)
                     // UPDATE: this should be 20 not 22 ISO spec says Region0Count and Region1Count
                     // are both ONE LESS than the actual values so they should never be more than 20 + (2*1 LESS = 2) == 22
                     // so in other words, this shoiuld be >20 to error
-                    if( (si->grinf[gr][ch].Region0Count + si->grinf[gr][ch].Region1Count) > 20 )
-                        return 0;
+                    //if( (si->grinf[gr][ch].Region0Count + si->grinf[gr][ch].Region1Count) > 20 )
+                    //    return 0;
                 }
 
                 si->grinf[gr][ch].PreFlag                       = bs.get1bit();
@@ -179,8 +179,8 @@ int decodeSideInfo(const uint8_t * data, const Header & head, SideInfo * si)
                 // UPDATE: this should be 20 not 22 ISO spec says Region0Count and Region1Count
                 // are both ONE LESS than the actual values so they should never be more than 20 + (2*1 LESS = 2) == 22
                 // so in other words, this shoiuld be >20 to error
-                if( (si->grinf[gr][ch].Region0Count + si->grinf[gr][ch].Region1Count) > 20 )
-                    return 0;
+                //if( (si->grinf[gr][ch].Region0Count + si->grinf[gr][ch].Region1Count) > 20 )
+                //    return 0;
             }
 
             si->grinf[gr][ch].ScalefacScale                 = bs.get1bit();

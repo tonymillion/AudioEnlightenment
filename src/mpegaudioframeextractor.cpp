@@ -215,7 +215,10 @@ SyncResult MpegAudioFrameExtractor::syncNextFrame(Frame &outFrame)
     outFrame.frameDataSize = neededBytes;
 
     if (neededBytes > 0)
-        mdb.ExtractBytes(outFrame.frameData, neededBytes);
+    {
+        if (!mdb.ExtractBytes(outFrame.frameData, neededBytes))
+            return { SyncStatus_NotEnoughBRV, (uint32_t)(pBuf - pThisTime) };
+    }
     memset(outFrame.frameData + neededBytes, 0, 4);
 
     return { SyncStatus_Success, (uint32_t)(pBuf - pThisTime) };
