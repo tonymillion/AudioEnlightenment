@@ -50,18 +50,44 @@ bool layer3decoderv2::ReadHuffman(uint32_t ch, uint32_t gr, const SideInfo & si)
         m_MixedBandLimit[ch] = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[6];
     }
 
-    if (gi.WindowSwitchingFlag && (gi.BlockType == BLOCKTYPE_3WIN))
+    if (gi.WindowSwitchingFlag)
     {
-        Region1 = m_MixedBandLimit[ch];
+        if (gi.BlockType == BLOCKTYPE_3WIN)
+        {
+            if (gi.MixedBlockFlag && m_MpegVer != MPEG1)
+            {
+                Region1 = m_MixedBandLimit[ch] +
+                          2 * (sfBandIndex[m_MpegVer][m_SampleFrequency].Short[4] -
+                               sfBandIndex[m_MpegVer][m_SampleFrequency].Short[3]);
+            }
+            else
+            {
+                Region1 = m_MixedBandLimit[ch];
+            }
+        }
+        else
+        {
+            // Start (1) or Stop (3) block: region0_count = 7 -> Long[8]
+            Region1 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[8];
+        }
         Region2 = 576;
     }
     else
     {
-        Region1 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[gi.Region0Count + 1];
-        Region2 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[gi.Region0Count + gi.Region1Count + 2];
+        uint32_t r1Idx = gi.Region0Count + 1;
+        uint32_t r2Idx = gi.Region0Count + gi.Region1Count + 2;
+        if (r1Idx > 22) r1Idx = 22;
+        if (r2Idx > 22) r2Idx = 22;
+        Region1 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[r1Idx];
+        Region2 = sfBandIndex[m_MpegVer][m_SampleFrequency].Long[r2Idx];
     }
 
-    const uint32_t bigValuesEnd = gi.BigValues * 2;
+    uint32_t bigValuesEnd = gi.BigValues * 2;
+    if (bigValuesEnd > 576)
+    {
+        bigValuesEnd = 576;
+    }
+
     const uint32_t r0End = (bigValuesEnd < Region1) ? bigValuesEnd : Region1;
     const uint32_t r1End = (bigValuesEnd < Region2) ? bigValuesEnd : Region2;
 
@@ -127,10 +153,10 @@ void layer3decoderv2::DequantizeSample(uint32_t ch, uint32_t gr, const SideInfo 
          6.34960421f,  8.54987973f, 10.90272356f, 13.39051828f,
         16.00000000f, 18.72075441f, 21.54434690f, 24.46378100f,
         27.47314182f, 30.56735094f, 33.74199170f, 36.99318111f,
-        40.31747360f, 43.71178707f, 47.17334510f, 50.69963150f,
-        54.28835233f, 57.93740466f, 61.64485060f, 65.40889598f,
-        69.22787478f, 73.10023732f, 77.02454016f, 81.00000000f,
-        85.02581840f, 89.10118987f, 93.22536324f, 97.39762683f
+        40.31747360f, 43.71178704f, 47.17334510f, 50.69963133f,
+        54.28835233f, 57.93740770f, 61.64486527f, 65.40894054f,
+        69.22797937f, 73.10044346f, 77.02489778f, 81.00000000f,
+        85.02449121f, 89.09718794f, 93.21697518f, 97.38280022f
     };
 
     const GranuleInfo & gi = si.grinf[gr][ch];
@@ -459,11 +485,7 @@ void layer3decoderv2::FreqencyInverse(uint32_t ch)
 void layer3decoderv2::Hybrid(uint32_t ch, float * __restrict xfrom, float * __restrict xto, uint32_t blocktype, uint32_t windowswitching, uint32_t mixedblock)
 {
     alignas(16) float rawout[36];
-    const bool isShortBlock = (windowswitching && (blocktype == BLOCKTYPE_3WIN));
-    const uint32_t nonZero  = m_NonZero[ch];
     uint32_t sb18 = 0;
-
-    //printf("optimized hybrid\n");
 
     for (uint32_t sb = 0; sb < 32; sb++, sb18 += 18)
     {
@@ -471,17 +493,13 @@ void layer3decoderv2::Hybrid(uint32_t ch, float * __restrict xfrom, float * __re
         float * __restrict subPrev  = &prevblck[ch][sb18];
         const bool invertOdd = ((sb & 1u) != 0u);
 
-        bool allZero = (!isShortBlock && (sb18 >= nonZero));
-        if (!allZero)
+        bool allZero = true;
+        for (uint32_t k = 0; k < 18; k++)
         {
-            allZero = true;
-            for (uint32_t k = 0; k < 18; k++)
+            if (subIn[k] != 0.0f)
             {
-                if (subIn[k] != 0.0f)
-                {
-                    allZero = false;
-                    break;
-                }
+                allZero = false;
+                break;
             }
         }
 
@@ -511,7 +529,7 @@ void layer3decoderv2::Hybrid(uint32_t ch, float * __restrict xfrom, float * __re
         }
 
         uint32_t bt = 0;
-        if (windowswitching && mixedblock && (sb18 < 36))
+        if (windowswitching && mixedblock && (sb18 < m_MixedBandLimit[ch]))
         {
             bt = 0;
         }

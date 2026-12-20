@@ -1150,6 +1150,11 @@ bool HuffmanDecodeCount1v2(uint32_t count1TableSelect, int * __restrict dst, uin
             ty = (ty ^ signY) - signY;
             consumed += vwxy & 1u;
 
+            if (bitOffset + consumed > part23End)
+            {
+                break;
+            }
+
             buf <<= consumed;
             bits -= consumed;
             bitOffset += consumed;
@@ -1197,6 +1202,11 @@ bool HuffmanDecodeCount1v2(uint32_t count1TableSelect, int * __restrict dst, uin
             const int32_t signY = -static_cast<int32_t>(word >> 31);
             ty = (ty ^ signY) - signY;
             consumed += vwxy & 1u;
+
+            if (bitOffset + consumed > part23End)
+            {
+                break;
+            }
 
             buf <<= consumed;
             bits -= consumed;
