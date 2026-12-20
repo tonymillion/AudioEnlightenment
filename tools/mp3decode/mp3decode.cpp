@@ -307,15 +307,19 @@ int main(int argc, char **argv)
     float pcmFloat[MAX_MPEG_PCM_FLOATS];
     int16_t pcm16[MAX_MPEG_PCM_FLOATS];
 
-    uint32_t sampleRate        = 0;
-    uint16_t channels          = 0;
-    uint32_t totalSampleFrames = 0;
-    uint64_t totalFloats       = 0;
-    uint64_t totalOverOne      = 0;
-    float overallPeak          = 0.0f;
-    uint32_t decodedFrames     = 0;
-    double totalDecodeSeconds  = 0.0;
-    bool done                  = false;
+    uint32_t sampleRate          = 0;
+    uint16_t channels            = 0;
+    uint32_t totalSampleFrames   = 0;
+    uint64_t totalFloats         = 0;
+    uint64_t totalOverOne        = 0;
+    float overallPeak            = 0.0f;
+    uint32_t decodedFrames       = 0;
+    uint32_t crcErrorFrames      = 0;
+    uint32_t sideInfoErrorFrames = 0;
+    uint32_t tooLargeFrames      = 0;
+    uint32_t otherErrorFrames    = 0;
+    double totalDecodeSeconds    = 0.0;
+    bool done                    = false;
 
     std::chrono::steady_clock::time_point wallStart = std::chrono::steady_clock::now();
 
@@ -338,6 +342,27 @@ int main(int argc, char **argv)
         for (;;)
         {
             SyncResult res = extractor.syncNextFrame(frame);
+
+            if (res.status < 0)
+            {
+                if (res.status == SyncStatus_Layer3CRCError)
+                {
+                    crcErrorFrames++;
+                }
+                else if (res.status == SyncStatus_SideInfoError)
+                {
+                    sideInfoErrorFrames++;
+                }
+                else if (res.status == SyncStatus_FrameTooLarge)
+                {
+                    tooLargeFrames++;
+                }
+                else
+                {
+                    otherErrorFrames++;
+                }
+                continue;
+            }
 
             if (res.status == SyncStatus_NeedMoreData)
             {
@@ -592,6 +617,16 @@ int main(int argc, char **argv)
     printf("  Output File:  %s (%.2f MB data)\n", outputPath, wavDataMB);
     printf("  Duration:     %s (%.2f s)\n", durationBuf, audioDurationSec);
     printf("  Frames:       %u\n", decodedFrames);
+    uint32_t totalErrors = crcErrorFrames + sideInfoErrorFrames + tooLargeFrames + otherErrorFrames;
+    if (totalErrors > 0)
+    {
+        printf("  Skipped Err:  %u (CRC: %u, SideInfo: %u, TooLarge: %u, Other: %u)\n",
+               totalErrors,
+               crcErrorFrames,
+               sideInfoErrorFrames,
+               tooLargeFrames,
+               otherErrorFrames);
+    }
     printf("  Samples:      %u per ch (%llu total floats)\n",
            totalSampleFrames,
            static_cast<unsigned long long>(totalFloats));

@@ -71,12 +71,37 @@ int main(int argc, char **argv)
     uint64_t frameCount = 0;
     uint64_t totalFloats = 0;
     uint64_t clippedCount = 0;
+    uint64_t crcErrorFrames = 0;
+    uint64_t sideInfoErrorFrames = 0;
+    uint64_t tooLargeFrames = 0;
+    uint64_t otherErrorFrames = 0;
     double sumSq = 0.0;
     float maxAbs = 0.0f;
 
     for (;;)
     {
         SyncResult res = extractor.syncNextFrame(frame);
+
+        if (res.status < 0)
+        {
+            if (res.status == SyncStatus_Layer3CRCError)
+            {
+                crcErrorFrames++;
+            }
+            else if (res.status == SyncStatus_SideInfoError)
+            {
+                sideInfoErrorFrames++;
+            }
+            else if (res.status == SyncStatus_FrameTooLarge)
+            {
+                tooLargeFrames++;
+            }
+            else
+            {
+                otherErrorFrames++;
+            }
+            continue;
+        }
 
         if (res.status == SyncStatus_Done || res.status == SyncStatus_NeedMoreData)
         {
@@ -138,15 +163,25 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    uint64_t totalErrors = crcErrorFrames + sideInfoErrorFrames + tooLargeFrames + otherErrorFrames;
     double rms = sqrt(sumSq / static_cast<double>(totalFloats));
     double peakDb = 20.0 * log10(static_cast<double>(maxAbs));
     double rmsDb = 20.0 * log10(rms);
 
-    printf("Frames:   %llu\n", static_cast<unsigned long long>(frameCount));
-    printf("Samples:  %llu (total floats)\n", static_cast<unsigned long long>(totalFloats));
-    printf("Peak:     %.6f (%.2f dBFS)\n", maxAbs, peakDb);
-    printf("RMS:      %.6f (%.2f dBFS)\n", rms, rmsDb);
-    printf("Over 1.0: %llu\n", static_cast<unsigned long long>(clippedCount));
+    printf("Frames:      %llu\n", static_cast<unsigned long long>(frameCount));
+    if (totalErrors > 0)
+    {
+        printf("Skipped Err: %llu (CRC: %llu, SideInfo: %llu, TooLarge: %llu, Other: %llu)\n",
+               static_cast<unsigned long long>(totalErrors),
+               static_cast<unsigned long long>(crcErrorFrames),
+               static_cast<unsigned long long>(sideInfoErrorFrames),
+               static_cast<unsigned long long>(tooLargeFrames),
+               static_cast<unsigned long long>(otherErrorFrames));
+    }
+    printf("Samples:     %llu (total floats)\n", static_cast<unsigned long long>(totalFloats));
+    printf("Peak:        %.6f (%.2f dBFS)\n", maxAbs, peakDb);
+    printf("RMS:         %.6f (%.2f dBFS)\n", rms, rmsDb);
+    printf("Over 1.0:    %llu\n", static_cast<unsigned long long>(clippedCount));
 
     return 0;
 }

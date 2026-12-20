@@ -483,10 +483,15 @@ int main(int argc, char **argv)
     ma_uint32 rbFrames = 0;
     uint32_t streamSampleRate = 0;
     uint32_t streamChannels = 0;
+    uint32_t lastSamplesPerFrame = 0;
     uint64_t frameCount = 0;
     uint64_t totalSamplesPerCh = 0;
     uint64_t totalFloats = 0;
     uint64_t totalOverOne = 0;
+    uint64_t crcErrorFrames = 0;
+    uint64_t sideInfoErrorFrames = 0;
+    uint64_t tooLargeFrames = 0;
+    uint64_t otherErrorFrames = 0;
     float overallPeak = 0.0f;
     float windowPeak = 0.0f;
     double totalDurationSec = -1.0;
@@ -509,6 +514,66 @@ int main(int argc, char **argv)
         }
 
         SyncResult res = extractor.syncNextFrame(frame);
+
+        if (res.status < 0)
+        {
+            if (res.status == SyncStatus_Layer3CRCError)
+            {
+                crcErrorFrames++;
+            }
+            else if (res.status == SyncStatus_SideInfoError)
+            {
+                sideInfoErrorFrames++;
+            }
+            else if (res.status == SyncStatus_FrameTooLarge)
+            {
+                tooLargeFrames++;
+            }
+            else
+            {
+                otherErrorFrames++;
+            }
+
+            // Conceal with a frame of silence once the stream is running to keep tempo intact
+            if (!deviceStarted || lastSamplesPerFrame == 0)
+            {
+                continue;
+            }
+
+            uint32_t floatCount = lastSamplesPerFrame * streamChannels;
+            std::memset(pcmFloat, 0, floatCount * sizeof(float));
+
+            frameCount++;
+            totalSamplesPerCh += lastSamplesPerFrame;
+            totalFloats += floatCount;
+
+            uint32_t offset = 0;
+            while (offset < lastSamplesPerFrame)
+            {
+                if (g_stopRequested != 0)
+                {
+                    break;
+                }
+
+                ma_uint32 framesToWrite = lastSamplesPerFrame - offset;
+                void *pWriteBuf = nullptr;
+                ma_pcm_rb_acquire_write(&ctx.ringBuffer, &framesToWrite, &pWriteBuf);
+
+                if (framesToWrite > 0)
+                {
+                    std::memcpy(pWriteBuf,
+                                pcmFloat + (offset * ctx.channels),
+                                framesToWrite * ctx.channels * sizeof(float));
+                    ma_pcm_rb_commit_write(&ctx.ringBuffer, framesToWrite);
+                    offset += framesToWrite;
+                }
+                else
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            continue;
+        }
 
         if (res.status == SyncStatus_Done || res.status == SyncStatus_NeedMoreData)
         {
@@ -607,6 +672,8 @@ int main(int argc, char **argv)
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         uint32_t samples = decoder->processFrame(pcmFloat, frame);
         std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+
+        lastSamplesPerFrame = samples;
 
         double frameDecodeSec = std::chrono::duration<double>(t1 - t0).count();
         totalDecodeSeconds += frameDecodeSec;
@@ -760,6 +827,7 @@ int main(int argc, char **argv)
         {
             double maxDb = linearToDbfs(overallPeak);
             uint64_t underrunCount = ctx.underruns.load(std::memory_order_relaxed);
+            uint64_t totalErrors = crcErrorFrames + sideInfoErrorFrames + tooLargeFrames + otherErrorFrames;
             double avgSpeedX = 0.0;
             if (streamSampleRate > 0 && totalDecodeSeconds > 0.0)
             {
@@ -781,6 +849,15 @@ int main(int argc, char **argv)
                 printf("Summary:\n");
             }
             printf("  Frames:       %llu\n", static_cast<unsigned long long>(frameCount));
+            if (totalErrors > 0)
+            {
+                printf("  Muted Err:    %llu (CRC: %llu, SideInfo: %llu, TooLarge: %llu, Other: %llu)\n",
+                       static_cast<unsigned long long>(totalErrors),
+                       static_cast<unsigned long long>(crcErrorFrames),
+                       static_cast<unsigned long long>(sideInfoErrorFrames),
+                       static_cast<unsigned long long>(tooLargeFrames),
+                       static_cast<unsigned long long>(otherErrorFrames));
+            }
             printf("  Samples:      %llu (total floats)\n", static_cast<unsigned long long>(totalFloats));
             printf("  Peak:         %.6f (%+.2f dBFS)\n", overallPeak, maxDb);
             printf("  Over 1.0:     %llu\n", static_cast<unsigned long long>(totalOverOne));

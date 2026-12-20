@@ -80,12 +80,18 @@ struct TerminalGuard
     }
 };
 
+struct IndexedFrame
+{
+    Frame frame;
+    bool isSilent;
+};
+
 // ---------------------------------------------------------------------------
 // Shared playback state between the miniaudio callback thread and main thread
 // ---------------------------------------------------------------------------
 struct PlayerState
 {
-    std::vector<Frame> frames;
+    std::vector<IndexedFrame> frames;
 
     uint32_t sampleRate = 44100;
     uint32_t channels = 2;
@@ -171,11 +177,22 @@ bool decodeNextFrameLocked(PlayerState &state)
         return false;
     }
 
+    const IndexedFrame &entry = state.frames[static_cast<size_t>(idx)];
     uint32_t decoded = 0;
 
     if (dir >= 0)
     {
-        decoded = state.decoder.processFrame(state.pcmBuffer, state.frames[static_cast<size_t>(idx)]);
+        if (entry.isSilent)
+        {
+            state.decoder.reset();
+            std::memset(state.pcmBuffer, 0, state.samplesPerFrame * state.channels * sizeof(float));
+            decoded = state.samplesPerFrame;
+        }
+        else
+        {
+            decoded = state.decoder.processFrame(state.pcmBuffer, entry.frame);
+        }
+
         idx++;
         if (idx >= frameCount)
         {
@@ -195,13 +212,21 @@ bool decodeNextFrameLocked(PlayerState &state)
         // then decode frames[idx] and reverse its interleaved PCM samples.
         state.decoder.reset();
 
-        if (idx > 0)
+        if (entry.isSilent)
         {
-            state.decoder.processFrame(state.primeBuffer, state.frames[static_cast<size_t>(idx - 1)]);
+            std::memset(state.pcmBuffer, 0, state.samplesPerFrame * state.channels * sizeof(float));
+            decoded = state.samplesPerFrame;
         }
+        else
+        {
+            if (idx > 0 && !state.frames[static_cast<size_t>(idx - 1)].isSilent)
+            {
+                state.decoder.processFrame(state.primeBuffer, state.frames[static_cast<size_t>(idx - 1)].frame);
+            }
 
-        decoded = state.decoder.processFrame(state.pcmBuffer, state.frames[static_cast<size_t>(idx)]);
-        reverseInterleavedSamples(state.pcmBuffer, decoded, state.channels);
+            decoded = state.decoder.processFrame(state.pcmBuffer, entry.frame);
+            reverseInterleavedSamples(state.pcmBuffer, decoded, state.channels);
+        }
 
         idx--;
         if (idx < 0)
@@ -317,10 +342,43 @@ bool extractAllLayer3Frames(const char *path, PlayerState &state)
     Frame frame;
     bool gotHeaderInfo = false;
     uint64_t totalSamples = 0;
+    uint32_t crcErrorFrames = 0;
+    uint32_t sideInfoErrorFrames = 0;
+    uint32_t tooLargeFrames = 0;
+    uint32_t otherErrorFrames = 0;
 
     for (;;)
     {
         SyncResult res = extractor.syncNextFrame(frame);
+
+        if (res.status < 0)
+        {
+            if (res.status == SyncStatus_Layer3CRCError)
+            {
+                crcErrorFrames++;
+            }
+            else if (res.status == SyncStatus_SideInfoError)
+            {
+                sideInfoErrorFrames++;
+            }
+            else if (res.status == SyncStatus_FrameTooLarge)
+            {
+                tooLargeFrames++;
+            }
+            else
+            {
+                otherErrorFrames++;
+            }
+
+            if (gotHeaderInfo)
+            {
+                IndexedFrame silent{};
+                silent.isSilent = true;
+                state.frames.push_back(silent);
+                totalSamples += state.samplesPerFrame;
+            }
+            continue;
+        }
 
         if (res.status == SyncStatus_Success)
         {
@@ -338,7 +396,10 @@ bool extractAllLayer3Frames(const char *path, PlayerState &state)
                 gotHeaderInfo = true;
             }
 
-            state.frames.push_back(frame);
+            IndexedFrame entry{};
+            entry.frame = frame;
+            entry.isSilent = false;
+            state.frames.push_back(entry);
             totalSamples += frame.header.SamplesPerFrame;
         }
         else if (res.status == SyncStatus_Xing || res.status == SyncStatus_NotEnoughBRV)
@@ -355,6 +416,17 @@ bool extractAllLayer3Frames(const char *path, PlayerState &state)
     {
         std::fprintf(stderr, "Error: no valid Layer III frames found in '%s'\n", path);
         return false;
+    }
+
+    uint32_t totalErrors = crcErrorFrames + sideInfoErrorFrames + tooLargeFrames + otherErrorFrames;
+    if (totalErrors > 0)
+    {
+        std::printf("Muted %u bad frames (CRC: %u, SideInfo: %u, TooLarge: %u, Other: %u)\n",
+                    totalErrors,
+                    crcErrorFrames,
+                    sideInfoErrorFrames,
+                    tooLargeFrames,
+                    otherErrorFrames);
     }
 
     state.totalSamples = totalSamples;
