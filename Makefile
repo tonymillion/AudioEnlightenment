@@ -84,10 +84,10 @@ CORE_SRCS := \
 CORE_OBJS := $(patsubst src/%.cpp,$(BUILD_DIR)/%.o,$(CORE_SRCS))
 CORE_DEPS := $(CORE_OBJS:.o=.d)
 
-TOOLS := $(BUILD_DIR)/mp3decode $(BUILD_DIR)/mp3play $(BUILD_DIR)/mp3reverse $(BUILD_DIR)/checkpeaks
+TOOLS := $(BUILD_DIR)/mp3decode $(BUILD_DIR)/mp3play $(BUILD_DIR)/mp3reverse $(BUILD_DIR)/checkpeaks $(BUILD_DIR)/aexingfix
 
 .DEFAULT_GOAL := help
-.PHONY: help all lib tools mp3decode mp3play mp3reverse checkpeaks check vec-report test clean
+.PHONY: help all lib tools mp3decode mp3play mp3reverse checkpeaks aexingfix check vec-report test clean
 
 help:
 	@echo "AudioEnlightenment Build Targets:"
@@ -99,6 +99,7 @@ help:
 	@echo "  make mp3play     Build miniaudio player CLI ($(BUILD_DIR)/mp3play)"
 	@echo "  make mp3reverse  Build reverse player CLI ($(BUILD_DIR)/mp3reverse)"
 	@echo "  make checkpeaks  Build peak/RMS checker CLI ($(BUILD_DIR)/checkpeaks)"
+	@echo "  make aexingfix   Build Xing/Info header fixer CLI ($(BUILD_DIR)/aexingfix)"
 	@echo "  make check       Run syntax-only check on core sources"
 	@echo "  make vec-report  Force rebuild with compiler vectorization remarks"
 	@echo "  make test        Build and run test suite (when tests/*.cpp exist)"
@@ -117,6 +118,7 @@ help:
 	@echo "  make mp3play OPT=-O3"
 	@echo "  make mp3reverse"
 	@echo "  make checkpeaks"
+	@echo "  make aexingfix"
 
 all: lib tools
 
@@ -157,6 +159,11 @@ checkpeaks: $(BUILD_DIR)/checkpeaks
 
 $(BUILD_DIR)/checkpeaks: $(LIB_NAME) tools/checkpeaks.cpp
 	$(CXX) $(CXXFLAGS) tools/checkpeaks.cpp $(LIB_NAME) $(LDFLAGS) -o $@
+
+aexingfix: $(BUILD_DIR)/aexingfix
+
+$(BUILD_DIR)/aexingfix: $(LIB_NAME) tools/aexingfix/aexingfix.cpp
+	$(CXX) $(CXXFLAGS) tools/aexingfix/aexingfix.cpp $(LIB_NAME) $(LDFLAGS) -o $@
 
 check:
 	$(CXX) $(STD) $(WARN) $(INCLUDES) $(SIMD_FLAGS) -fsyntax-only $(CORE_SRCS)
