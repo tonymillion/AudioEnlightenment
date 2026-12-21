@@ -15,6 +15,7 @@
 #include "layer3decoder.h"
 #include "layer3decoderv2.h"
 #include "mpegaudioframeextractor.h"
+#include "mpegaudioframeextractorv2.h"
 #include "synthesisfilter.h"
 #include "synthesisfilterv2.h"
 #include "synthesisfilterSIMD.h"
@@ -265,7 +266,7 @@ int main(int argc, char **argv)
         writeWavHeader(outFile, 44100, 2, 0, outputFmt);
     }
 
-    MpegAudioFrameExtractor extractor;
+    MpegAudioFrameExtractorV2 extractor;
 
     synthesisfilter refFilters[2];
     synthesisfilterv2 v2Filters[2];

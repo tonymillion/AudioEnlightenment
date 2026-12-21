@@ -26,7 +26,7 @@
 #include "layer3decoder.h"
 #include "layer3decoderv2.h"
 
-#include "mpegaudioframeextractor.h"
+#include "mpegaudioframeextractorv2.h"
 #include "synthesisfilter.h"
 #include "synthesisfilterv2.h"
 #include "synthesisfilterSIMD.h"
@@ -224,7 +224,7 @@ struct BackgroundScanState
 
 static void runBackgroundScan(const uint8_t *mapped, size_t fileSize, BackgroundScanState *state)
 {
-    MpegAudioFrameExtractor scanExtractor;
+    MpegAudioFrameExtractorV2 scanExtractor;
     scanExtractor.setData(mapped, static_cast<uint32_t>(fileSize));
     scanExtractor.setEndOfStream();
 
@@ -543,7 +543,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    MpegAudioFrameExtractor extractor;
+    MpegAudioFrameExtractorV2 extractor;
     extractor.setData(mapped, static_cast<uint32_t>(fileSize));
     extractor.setEndOfStream();
 

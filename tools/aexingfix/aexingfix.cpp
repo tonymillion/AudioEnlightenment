@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "header.h"
-#include "mpegaudioframeextractor.h"
+#include "mpegaudioframeextractorv2.h"
 #include "xingheader.h"
 
 // Exactly 9 printable ASCII characters (pad with spaces if shorter)
@@ -325,7 +325,7 @@ static ScanResult scanFile(const uint8_t *mapped, size_t fileSize)
     ScanResult scan;
     std::memset(scan.rawLameExt, 0, sizeof(scan.rawLameExt));
 
-    MpegAudioFrameExtractor extractor;
+    MpegAudioFrameExtractorV2 extractor;
     extractor.setData(mapped, static_cast<uint32_t>(fileSize));
     extractor.setEndOfStream();
 
