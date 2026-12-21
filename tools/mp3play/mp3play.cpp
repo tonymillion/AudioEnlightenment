@@ -122,6 +122,19 @@ static const char *layerName(uint32_t layer)
     return "Unknown";
 }
 
+static uint32_t samplesPerFrame(const Header &header)
+{
+    if (header.Layer == LAYER1)
+    {
+        return 384;
+    }
+    if (header.Layer == LAYER2)
+    {
+        return 1152;
+    }
+    return (header.MpegVersion == MPEG1) ? 1152 : 576;
+}
+
 static const char *channelMixModeName(ma_channel_mix_mode mode)
 {
     switch (mode)
@@ -196,6 +209,94 @@ struct PlaybackContext
     std::atomic<uint64_t> underruns{0};
 };
 
+struct BackgroundScanState
+{
+    std::atomic<bool>     stop{false};
+    std::atomic<bool>     done{false};
+    std::atomic<uint32_t> progressPct{0};
+    std::atomic<uint64_t> frames{0};
+    std::atomic<uint64_t> audioSamplesPerCh{0};
+    std::atomic<uint64_t> bitrateSum{0};
+    std::atomic<uint32_t> minBitrate{0};
+    std::atomic<uint32_t> maxBitrate{0};
+    std::atomic<uint32_t> sampleRate{0};
+};
+
+static void runBackgroundScan(const uint8_t *mapped, size_t fileSize, BackgroundScanState *state)
+{
+    MpegAudioFrameExtractor scanExtractor;
+    scanExtractor.setData(mapped, static_cast<uint32_t>(fileSize));
+    scanExtractor.setEndOfStream();
+
+    Frame scanFrame{};
+    uint64_t frames = 0;
+    uint64_t totalSamplesPerCh = 0;
+    uint64_t bitrateSum = 0;
+    uint32_t minBps = 0;
+    uint32_t maxBps = 0;
+    uint32_t sampleRate = 0;
+
+    for (;;)
+    {
+        if (g_stopRequested != 0 || state->stop.load(std::memory_order_relaxed))
+        {
+            return;
+        }
+
+        SyncResult res = scanExtractor.syncNextFrame(scanFrame);
+
+        if (res.status == SyncStatus_Done || res.status == SyncStatus_NeedMoreData)
+        {
+            break;
+        }
+
+        if (res.status != SyncStatus_Success)
+        {
+            continue;
+        }
+
+        if (sampleRate == 0)
+        {
+            sampleRate = scanFrame.header.SampleRate;
+        }
+
+        uint32_t bps = scanFrame.header.Bitrate;
+        frames++;
+        totalSamplesPerCh += samplesPerFrame(scanFrame.header);
+        bitrateSum += bps;
+
+        if (minBps == 0 || bps < minBps)
+        {
+            minBps = bps;
+        }
+        if (bps > maxBps)
+        {
+            maxBps = bps;
+        }
+
+        if ((frames & 63) == 0 && fileSize > 0)
+        {
+            uint32_t consumed = scanExtractor.getBytesConsumed();
+            uint32_t pct = static_cast<uint32_t>(
+                (static_cast<uint64_t>(consumed) * 100ULL) / static_cast<uint64_t>(fileSize));
+            if (pct > 100)
+            {
+                pct = 100;
+            }
+            state->progressPct.store(pct, std::memory_order_relaxed);
+        }
+    }
+
+    state->progressPct.store(100, std::memory_order_relaxed);
+    state->frames.store(frames, std::memory_order_relaxed);
+    state->audioSamplesPerCh.store(totalSamplesPerCh, std::memory_order_relaxed);
+    state->bitrateSum.store(bitrateSum, std::memory_order_relaxed);
+    state->minBitrate.store(minBps, std::memory_order_relaxed);
+    state->maxBitrate.store(maxBps, std::memory_order_relaxed);
+    state->sampleRate.store(sampleRate, std::memory_order_relaxed);
+    state->done.store(true, std::memory_order_release);
+}
+
 static void audioDataCallback(ma_device *pDevice, void *pOutput, const void *pInput, ma_uint32 frameCount)
 {
     (void)pInput;
@@ -231,7 +332,7 @@ static void audioDataCallback(ma_device *pDevice, void *pOutput, const void *pIn
     }
 }
 
-static void printBanner(const char *filePath, SynthBackend synthBackend, const Header &header)
+static void printBanner(const char *filePath, SynthBackend synthBackend, const Header &header, bool hasXingHeader)
 {
     printf("    ___ ____\n");
     printf("   / _ | ___|  audioEnlightenment\n");
@@ -239,12 +340,13 @@ static void printBanner(const char *filePath, SynthBackend synthBackend, const H
     printf(" /_/ |_|____|  Synthesis: %s\n", synthBackendName(synthBackend));
     printf("\n");
     printf("  File:    %s\n", baseFileName(filePath));
-    printf("  Stream:  %s %s | %u Hz | %u ch | %u kbps\n",
+    printf("  Stream:  %s %s | %u Hz | %u ch | %u kbps%s\n",
            mpegVersionName(header.MpegVersion),
            layerName(header.Layer),
            header.SampleRate,
            header.Channels,
-           header.Bitrate / 1000);
+           header.Bitrate / 1000,
+           hasXingHeader ? "" : " (no Xing, scanning...)");
     printf("\n");
 }
 
@@ -480,31 +582,38 @@ int main(int argc, char **argv)
     ma_device device{};
     bool deviceStarted = false;
 
+    BackgroundScanState scanState;
+    std::thread scanThread;
+    bool scanActive = false;
+    bool scanResultApplied = false;
+    uint32_t spinnerIndex = 0;
+
     ma_uint32 rbFrames = 0;
     uint32_t streamSampleRate = 0;
     uint32_t streamChannels = 0;
-    uint32_t lastSamplesPerFrame = 0;
+    uint32_t streamSamplesPerFrame = 0;
     uint64_t frameCount = 0;
+    uint64_t knownTotalFrames = 0;
+    uint64_t errorFrames = 0;
+    uint64_t bitrateSum = 0;
+    uint32_t minBitrate = 0;
+    uint32_t maxBitrate = 0;
+    bool hasLockedAvgBitrate = false;
+    uint32_t lockedAvgBitrateKbps = 0;
     uint64_t totalSamplesPerCh = 0;
     uint64_t totalFloats = 0;
     uint64_t totalOverOne = 0;
-    uint64_t crcErrorFrames = 0;
-    uint64_t sideInfoErrorFrames = 0;
-    uint64_t tooLargeFrames = 0;
-    uint64_t otherErrorFrames = 0;
     float overallPeak = 0.0f;
-    float windowPeak = 0.0f;
     double totalDurationSec = -1.0;
 
     double totalDecodeSeconds = 0.0;
-    double windowDecodeSeconds = 0.0;
-    uint64_t windowSamplesPerCh = 0;
 
     Frame frame{};
     float pcmFloat[MAX_MPEG_PCM_FLOATS];
 
     const uint64_t statsIntervalFrames = (realtime && verbose) ? 1 : 8;
     const size_t progressBarWidth = 16;
+    static const char spinnerChars[4] = { '|', '/', '-', '\\' };
 
     for (;;)
     {
@@ -514,66 +623,6 @@ int main(int argc, char **argv)
         }
 
         SyncResult res = extractor.syncNextFrame(frame);
-
-        if (res.status < 0)
-        {
-            if (res.status == SyncStatus_Layer3CRCError)
-            {
-                crcErrorFrames++;
-            }
-            else if (res.status == SyncStatus_SideInfoError)
-            {
-                sideInfoErrorFrames++;
-            }
-            else if (res.status == SyncStatus_FrameTooLarge)
-            {
-                tooLargeFrames++;
-            }
-            else
-            {
-                otherErrorFrames++;
-            }
-
-            // Conceal with a frame of silence once the stream is running to keep tempo intact
-            if (!deviceStarted || lastSamplesPerFrame == 0)
-            {
-                continue;
-            }
-
-            uint32_t floatCount = lastSamplesPerFrame * streamChannels;
-            std::memset(pcmFloat, 0, floatCount * sizeof(float));
-
-            frameCount++;
-            totalSamplesPerCh += lastSamplesPerFrame;
-            totalFloats += floatCount;
-
-            uint32_t offset = 0;
-            while (offset < lastSamplesPerFrame)
-            {
-                if (g_stopRequested != 0)
-                {
-                    break;
-                }
-
-                ma_uint32 framesToWrite = lastSamplesPerFrame - offset;
-                void *pWriteBuf = nullptr;
-                ma_pcm_rb_acquire_write(&ctx.ringBuffer, &framesToWrite, &pWriteBuf);
-
-                if (framesToWrite > 0)
-                {
-                    std::memcpy(pWriteBuf,
-                                pcmFloat + (offset * ctx.channels),
-                                framesToWrite * ctx.channels * sizeof(float));
-                    ma_pcm_rb_commit_write(&ctx.ringBuffer, framesToWrite);
-                    offset += framesToWrite;
-                }
-                else
-                {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
-            }
-            continue;
-        }
 
         if (res.status == SyncStatus_Done || res.status == SyncStatus_NeedMoreData)
         {
@@ -597,97 +646,141 @@ int main(int argc, char **argv)
             continue;
         }
 
-        if (res.status != SyncStatus_Success)
+        uint32_t samples = 0;
+
+        if (res.status < 0)
+        {
+            errorFrames++;
+            if (!deviceStarted || streamSamplesPerFrame == 0)
+            {
+                continue;
+            }
+            samples = streamSamplesPerFrame;
+            std::memset(pcmFloat, 0, samples * streamChannels * sizeof(float));
+        }
+        else if (res.status != SyncStatus_Success)
         {
             continue;
         }
-
-        if (!decoder)
+        else
         {
-            if (frame.header.Layer == LAYER3)
+            if (!decoder)
             {
-                decoder = &l3Decoder;
-            }
-            else if (frame.header.Layer == LAYER2)
-            {
-                decoder = &l2Decoder;
-            }
-            else if (frame.header.Layer == LAYER1)
-            {
-                decoder = &l1Decoder;
-            }
-            else
-            {
+                if (frame.header.Layer == LAYER3)
+                {
+                    decoder = &l3Decoder;
+                }
+                else if (frame.header.Layer == LAYER2)
+                {
+                    decoder = &l2Decoder;
+                }
+                else if (frame.header.Layer == LAYER1)
+                {
+                    decoder = &l1Decoder;
+                }
+                else
+                {
+                    if (!quiet)
+                    {
+                        fprintf(stderr, "Unsupported layer: %u\n", frame.header.Layer + 1);
+                    }
+                    break;
+                }
+
+                streamSampleRate = frame.header.SampleRate;
+                streamChannels = frame.header.Channels;
+                streamSamplesPerFrame = samplesPerFrame(frame.header);
+                ctx.channels = streamChannels;
+
+                if (hasXingHeader && xingHeader.hasFrames && streamSampleRate > 0 && streamSamplesPerFrame > 0)
+                {
+                    knownTotalFrames = xingHeader.Frames;
+                    totalDurationSec = (static_cast<double>(xingHeader.Frames) * static_cast<double>(streamSamplesPerFrame)) /
+                                       static_cast<double>(streamSampleRate);
+                    if (xingHeader.hasBytes && totalDurationSec > 0.0)
+                    {
+                        lockedAvgBitrateKbps = static_cast<uint32_t>(
+                            ((static_cast<double>(xingHeader.Bytes) * 8.0) / totalDurationSec) / 1000.0);
+                        hasLockedAvgBitrate = true;
+                    }
+                }
+
+                // ~0.5s lock-free SPSC ring buffer
+                rbFrames = streamSampleRate / 2;
+                ma_pcm_rb_init(ma_format_f32, ctx.channels, rbFrames, nullptr, nullptr, &ctx.ringBuffer);
+
+                ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+                cfg.playback.channelMixMode = ma_channel_mix_mode_simple;
+                cfg.playback.format   = ma_format_f32;
+                cfg.playback.channels = ctx.channels;
+                cfg.sampleRate        = streamSampleRate;
+                cfg.dataCallback      = audioDataCallback;
+                cfg.pUserData         = &ctx;
+
+                if (ma_device_init(nullptr, &cfg, &device) != MA_SUCCESS ||
+                    ma_device_start(&device) != MA_SUCCESS)
+                {
+                    if (!quiet)
+                    {
+                        fprintf(stderr, "Failed to initialize audio device\n");
+                    }
+                    ma_pcm_rb_uninit(&ctx.ringBuffer);
+                    munmap(const_cast<uint8_t *>(mapped), fileSize);
+                    return 1;
+                }
+
                 if (!quiet)
                 {
-                    fprintf(stderr, "Unsupported layer: %u\n", frame.header.Layer + 1);
+                    printBanner(inputPath, synthBackend, frame.header, hasXingHeader);
                 }
-                break;
-            }
-
-            streamSampleRate = frame.header.SampleRate;
-            streamChannels = frame.header.Channels;
-            ctx.channels = streamChannels;
-
-            // ~0.5s lock-free SPSC ring buffer
-            rbFrames = streamSampleRate / 2;
-            ma_pcm_rb_init(ma_format_f32, ctx.channels, rbFrames, nullptr, nullptr, &ctx.ringBuffer);
-
-            ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
-            cfg.playback.channelMixMode = ma_channel_mix_mode_simple;
-            cfg.playback.format   = ma_format_f32;
-            cfg.playback.channels = ctx.channels;
-            cfg.sampleRate        = streamSampleRate;
-            cfg.dataCallback      = audioDataCallback;
-            cfg.pUserData         = &ctx;
-
-            if (ma_device_init(nullptr, &cfg, &device) != MA_SUCCESS ||
-                ma_device_start(&device) != MA_SUCCESS)
-            {
-                if (!quiet)
+                if (verbose)
                 {
-                    fprintf(stderr, "Failed to initialize audio device\n");
+                    if (hasXingHeader)
+                    {
+                        printXingHeader(xingHeader);
+                    }
+                    printStartupDiagnostics(device, cfg, frame.header.Layer, synthBackend, streamSampleRate, streamChannels);
                 }
-                ma_pcm_rb_uninit(&ctx.ringBuffer);
-                munmap(const_cast<uint8_t *>(mapped), fileSize);
-                return 1;
-            }
 
-            if (!quiet)
-            {
-                printBanner(inputPath, synthBackend, frame.header);
-            }
-            if (verbose)
-            {
-                if (hasXingHeader)
+                deviceStarted = true;
+
+                // If there is no Xing header, scan headers on a background thread
+                // over the shared read-only mmap buffer to resolve exact duration,
+                // total frame count, and overall average bitrate.
+                if (!hasXingHeader)
                 {
-                    printXingHeader(xingHeader);
+                    scanActive = true;
+                    scanThread = std::thread(runBackgroundScan, mapped, fileSize, &scanState);
                 }
-                printStartupDiagnostics(device, cfg, frame.header.Layer, synthBackend, streamSampleRate, streamChannels);
             }
 
-            deviceStarted = true;
+            std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+            samples = decoder->processFrame(pcmFloat, frame);
+            std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+
+            totalDecodeSeconds += std::chrono::duration<double>(t1 - t0).count();
+
+            if (samples > 0)
+            {
+                streamSamplesPerFrame = samples;
+            }
+
+            uint32_t bps = frame.header.Bitrate;
+            bitrateSum += bps;
+            if (minBitrate == 0 || bps < minBitrate)
+            {
+                minBitrate = bps;
+            }
+            if (bps > maxBitrate)
+            {
+                maxBitrate = bps;
+            }
         }
-
-        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-        uint32_t samples = decoder->processFrame(pcmFloat, frame);
-        std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
-
-        lastSamplesPerFrame = samples;
-
-        double frameDecodeSec = std::chrono::duration<double>(t1 - t0).count();
-        totalDecodeSeconds += frameDecodeSec;
-        windowDecodeSeconds += frameDecodeSec;
-        windowSamplesPerCh += samples;
 
         uint32_t floatCount = samples * streamChannels;
         for (uint32_t i = 0; i < floatCount; i++)
         {
             float absVal = std::fabs(pcmFloat[i]);
-            if (absVal > windowPeak)
-            {
-                windowPeak = absVal;
-            }
             if (absVal > overallPeak)
             {
                 overallPeak = absVal;
@@ -702,10 +795,24 @@ int main(int argc, char **argv)
         totalSamplesPerCh += samples;
         totalFloats += floatCount;
 
-        if (totalDurationSec < 0.0 && hasXingHeader && xingHeader.hasFrames && samples > 0 && streamSampleRate > 0)
+        if (scanActive && !scanResultApplied && scanState.done.load(std::memory_order_acquire))
         {
-            totalDurationSec = (static_cast<double>(xingHeader.Frames) * static_cast<double>(samples)) /
-                               static_cast<double>(streamSampleRate);
+            uint64_t scanFrames = scanState.frames.load(std::memory_order_relaxed);
+            uint64_t scanSamples = scanState.audioSamplesPerCh.load(std::memory_order_relaxed);
+            uint64_t scanSum = scanState.bitrateSum.load(std::memory_order_relaxed);
+            uint32_t scanRate = scanState.sampleRate.load(std::memory_order_relaxed);
+
+            if (scanFrames > 0)
+            {
+                knownTotalFrames = scanFrames;
+                lockedAvgBitrateKbps = static_cast<uint32_t>((scanSum / scanFrames) / 1000);
+                hasLockedAvgBitrate = true;
+            }
+            if (scanSamples > 0 && scanRate > 0)
+            {
+                totalDurationSec = static_cast<double>(scanSamples) / static_cast<double>(scanRate);
+            }
+            scanResultApplied = true;
         }
 
         uint32_t offset = 0;
@@ -745,62 +852,92 @@ int main(int argc, char **argv)
             char elapsedBuf[32];
             formatTime(elapsedSec, elapsedBuf, sizeof(elapsedBuf));
 
+            uint32_t bytesConsumed = extractor.getBytesConsumed();
+            double fileProgress = 0.0;
+            if (fileSize > 0)
+            {
+                fileProgress = static_cast<double>(bytesConsumed) / static_cast<double>(fileSize);
+            }
+
             char totalBuf[32];
             char barBuf[progressBarWidth + 1];
+            bool isEstimated = false;
             if (totalDurationSec > 0.0)
             {
                 formatTime(totalDurationSec, totalBuf, sizeof(totalBuf));
                 formatProgressBar(elapsedSec / totalDurationSec, barBuf, progressBarWidth);
             }
+            else if (bytesConsumed > 0 && elapsedSec > 0.0)
+            {
+                double estTotalSec = elapsedSec * (static_cast<double>(fileSize) / static_cast<double>(bytesConsumed));
+                formatTime(estTotalSec, totalBuf, sizeof(totalBuf));
+                formatProgressBar(fileProgress, barBuf, progressBarWidth);
+                isEstimated = true;
+            }
             else
             {
                 snprintf(totalBuf, sizeof(totalBuf), "--:--");
-                formatProgressBar(0.0, barBuf, progressBarWidth);
+                formatProgressBar(fileProgress, barBuf, progressBarWidth);
             }
 
-            ma_uint32 rbUsed = ma_pcm_rb_available_read(&ctx.ringBuffer);
-            double rbPct = 0.0;
-            if (rbFrames > 0)
+            char totalFramesBuf[32];
+            if (knownTotalFrames > 0)
             {
-                rbPct = (100.0 * static_cast<double>(rbUsed)) / static_cast<double>(rbFrames);
+                snprintf(totalFramesBuf, sizeof(totalFramesBuf), "%llu",
+                         static_cast<unsigned long long>(knownTotalFrames));
             }
-
-            double windowAudioSec = 0.0;
-            if (streamSampleRate > 0)
+            else
             {
-                windowAudioSec = static_cast<double>(windowSamplesPerCh) / static_cast<double>(streamSampleRate);
+                snprintf(totalFramesBuf, sizeof(totalFramesBuf), "Unknown");
             }
 
-            double speedX = 0.0;
-            if (windowDecodeSeconds > 0.0)
+            uint32_t displayBitrateKbps = 0;
+            if (hasLockedAvgBitrate)
             {
-                speedX = windowAudioSec / windowDecodeSeconds;
+                displayBitrateKbps = lockedAvgBitrateKbps;
+            }
+            else
+            {
+                uint64_t goodFrames = (frameCount > errorFrames) ? (frameCount - errorFrames) : 0;
+                if (goodFrames > 0)
+                {
+                    displayBitrateKbps = static_cast<uint32_t>((bitrateSum / goodFrames) / 1000);
+                }
             }
 
-            double winDb = linearToDbfs(windowPeak);
-            double maxDb = linearToDbfs(overallPeak);
             uint64_t underrunCount = ctx.underruns.load(std::memory_order_relaxed);
 
-            printf("\r[%s] %s/%s | f:%llu | %ukbps | rb:%5.1f%% | %5.1fx | pk:%.3f (%+5.1fdB) max:%.3f (%+5.1fdB) | >1.0:%llu | ur:%llu   ",
+            char scanBuf[32];
+            if (scanActive && !scanResultApplied)
+            {
+                char spinner = spinnerChars[spinnerIndex & 3];
+                spinnerIndex++;
+                uint32_t pct = scanState.progressPct.load(std::memory_order_relaxed);
+                snprintf(scanBuf, sizeof(scanBuf), " | scan %c %3u%%", spinner, pct);
+            }
+            else
+            {
+                scanBuf[0] = '\0';
+            }
+
+            printf("\r[%s] %s/%s%s | f:%llu/%s | %3ukbps | ur:%llu%s                ",
                    barBuf,
                    elapsedBuf,
+                   isEstimated ? "~" : " ",
                    totalBuf,
                    static_cast<unsigned long long>(frameCount),
-                   frame.header.Bitrate / 1000,
-                   rbPct,
-                   speedX,
-                   windowPeak,
-                   winDb,
-                   overallPeak,
-                   maxDb,
-                   static_cast<unsigned long long>(totalOverOne),
-                   static_cast<unsigned long long>(underrunCount));
+                   totalFramesBuf,
+                   displayBitrateKbps,
+                   static_cast<unsigned long long>(underrunCount),
+                   scanBuf);
             fflush(stdout);
-
-            windowPeak = 0.0f;
-            windowDecodeSeconds = 0.0;
-            windowSamplesPerCh = 0;
         }
+    }
+
+    scanState.stop.store(true, std::memory_order_relaxed);
+    if (scanThread.joinable())
+    {
+        scanThread.join();
     }
 
     if (deviceStarted)
@@ -827,13 +964,17 @@ int main(int argc, char **argv)
         {
             double maxDb = linearToDbfs(overallPeak);
             uint64_t underrunCount = ctx.underruns.load(std::memory_order_relaxed);
-            uint64_t totalErrors = crcErrorFrames + sideInfoErrorFrames + tooLargeFrames + otherErrorFrames;
             double avgSpeedX = 0.0;
             if (streamSampleRate > 0 && totalDecodeSeconds > 0.0)
             {
                 double totalAudioSec = static_cast<double>(totalSamplesPerCh) / static_cast<double>(streamSampleRate);
                 avgSpeedX = totalAudioSec / totalDecodeSeconds;
             }
+
+            uint64_t goodFrames = (frameCount > errorFrames) ? (frameCount - errorFrames) : 0;
+            uint32_t avgBitrateKbps = (goodFrames > 0)
+                ? static_cast<uint32_t>((bitrateSum / goodFrames) / 1000)
+                : 0;
 
             if (realtime)
             {
@@ -848,15 +989,36 @@ int main(int argc, char **argv)
             {
                 printf("Summary:\n");
             }
-            printf("  Frames:       %llu\n", static_cast<unsigned long long>(frameCount));
-            if (totalErrors > 0)
+            printf("  Frames:       %llu", static_cast<unsigned long long>(frameCount));
+            if (errorFrames > 0)
             {
-                printf("  Muted Err:    %llu (CRC: %llu, SideInfo: %llu, TooLarge: %llu, Other: %llu)\n",
-                       static_cast<unsigned long long>(totalErrors),
-                       static_cast<unsigned long long>(crcErrorFrames),
-                       static_cast<unsigned long long>(sideInfoErrorFrames),
-                       static_cast<unsigned long long>(tooLargeFrames),
-                       static_cast<unsigned long long>(otherErrorFrames));
+                printf(" (%llu concealed with silence)", static_cast<unsigned long long>(errorFrames));
+            }
+            printf("\n");
+            if (minBitrate != maxBitrate)
+            {
+                printf("  Avg Bitrate:  %u kbps (VBR: %u-%u kbps)\n",
+                       avgBitrateKbps,
+                       minBitrate / 1000,
+                       maxBitrate / 1000);
+            }
+            else
+            {
+                printf("  Bitrate:      %u kbps (CBR)\n", avgBitrateKbps);
+            }
+            if (scanResultApplied)
+            {
+                uint64_t scanFrames = scanState.frames.load(std::memory_order_relaxed);
+                uint64_t scanSum = scanState.bitrateSum.load(std::memory_order_relaxed);
+                uint32_t scanAvgKbps = (scanFrames > 0) ? static_cast<uint32_t>((scanSum / scanFrames) / 1000) : 0;
+                char totalBuf[32];
+                formatTime(totalDurationSec, totalBuf, sizeof(totalBuf));
+                printf("  File Scan:    %llu frames | %s | avg %u kbps (%u-%u kbps)\n",
+                       static_cast<unsigned long long>(scanFrames),
+                       totalBuf,
+                       scanAvgKbps,
+                       scanState.minBitrate.load(std::memory_order_relaxed) / 1000,
+                       scanState.maxBitrate.load(std::memory_order_relaxed) / 1000);
             }
             printf("  Samples:      %llu (total floats)\n", static_cast<unsigned long long>(totalFloats));
             printf("  Peak:         %.6f (%+.2f dBFS)\n", overallPeak, maxDb);

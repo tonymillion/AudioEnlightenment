@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 1999-2026, Tony Million
 
+#include <cmath>
+
 #include "xingheader.h"
 
 static inline uint16_t readBE16(const uint8_t * p)
@@ -31,23 +33,24 @@ static inline float readBEFloat(const uint8_t * p)
 
 static void clearXingHeader(XingHeader * pXing)
 {
-    pXing->isVBR        = false;
-    pXing->Flags        = 0;
+    pXing->isVBR                = false;
+    pXing->Flags                = 0;
 
-    pXing->hasFrames    = false;
-    pXing->hasBytes     = false;
-    pXing->hasTOC       = false;
-    pXing->hasQuality   = false;
+    pXing->hasFrames            = false;
+    pXing->hasBytes             = false;
+    pXing->hasTOC               = false;
+    pXing->hasQuality           = false;
 
-    pXing->Frames       = 0;
-    pXing->Bytes        = 0;
+    pXing->Frames               = 0;
+    pXing->Bytes                = 0;
     for (uint32_t i = 0; i < 100; i++)
     {
         pXing->TOC[i] = 0;
     }
-    pXing->Quality      = 0;
+    pXing->Quality              = 0;
 
-    pXing->hasLAMEHeader = false;
+    pXing->hasLAMEHeader        = false;
+    pXing->hasLAMEExtendedInfo  = false;
     for (uint32_t i = 0; i < 10; i++)
     {
         pXing->lameHeader.EncoderVersion[i] = '\0';
@@ -86,6 +89,50 @@ static bool hasValidEncoderVersion(const uint8_t * p)
     }
 
     return true;
+}
+
+static bool isPre390LAME(const char * encoderVersion)
+{
+    if (encoderVersion[0] != 'L' ||
+        encoderVersion[1] != 'A' ||
+        encoderVersion[2] != 'M' ||
+        encoderVersion[3] != 'E')
+    {
+        return false;
+    }
+
+    // Parse "LAME<major>.<minor>" (handles 3.89, 3.90, 3.99r, 3.100, etc.)
+    uint32_t idx = 4;
+    if (encoderVersion[idx] < '0' || encoderVersion[idx] > '9')
+        return false;
+
+    uint32_t major = 0;
+    while (encoderVersion[idx] >= '0' && encoderVersion[idx] <= '9')
+    {
+        major = major * 10u + (uint32_t)(encoderVersion[idx] - '0');
+        idx++;
+    }
+
+    if (major < 3)
+        return true;
+    if (major > 3)
+        return false;
+
+    if (encoderVersion[idx] != '.')
+        return false;
+    idx++;
+
+    if (encoderVersion[idx] < '0' || encoderVersion[idx] > '9')
+        return false;
+
+    uint32_t minor = 0;
+    while (encoderVersion[idx] >= '0' && encoderVersion[idx] <= '9')
+    {
+        minor = minor * 10u + (uint32_t)(encoderVersion[idx] - '0');
+        idx++;
+    }
+
+    return minor < 90;
 }
 
 bool decodeXingHeader(const uint8_t * data, uint32_t dataSize, XingHeader * pXingHeader)
@@ -168,7 +215,7 @@ bool decodeXingHeader(const uint8_t * data, uint32_t dataSize, XingHeader * pXin
     }
 
     // Optional 36-byte LAME extension immediately following the Xing fields
-    if (offset + 36 <= dataSize && hasValidEncoderVersion(data + offset))
+    if (offset + 9 <= dataSize && hasValidEncoderVersion(data + offset))
     {
         pXingHeader->hasLAMEHeader = true;
 
@@ -180,34 +227,47 @@ bool decodeXingHeader(const uint8_t * data, uint32_t dataSize, XingHeader * pXin
         }
         lame.EncoderVersion[9] = '\0';
 
-        uint8_t revAndVbr       = data[offset + 9];
-        lame.InfoTagRevision    = (revAndVbr >> 4) & 0x0Fu;
-        lame.VBRMethod          = revAndVbr & 0x0Fu;
+        // LAME versions before 3.90 only wrote the 9-byte encoder string;
+        // the remaining 27 bytes are uninitialized/padding data.
+        if (offset + 36 <= dataSize && !isPre390LAME(lame.EncoderVersion))
+        {
+            pXingHeader->hasLAMEExtendedInfo = true;
 
-        lame.LowpassFilter      = (uint32_t)data[offset + 10] * 100u;
+            uint8_t revAndVbr       = data[offset + 9];
+            lame.InfoTagRevision    = (revAndVbr >> 4) & 0x0Fu;
+            lame.VBRMethod          = revAndVbr & 0x0Fu;
 
-        lame.PeakSignalAmplitude    = readBEFloat(data + offset + 11);
-        lame.RadioReplayGain        = readBE16(data + offset + 15);
-        lame.AudiophileReplayGain   = readBE16(data + offset + 17);
+            lame.LowpassFilter      = (uint32_t)data[offset + 10] * 100u;
 
-        uint8_t encAndAth       = data[offset + 19];
-        lame.EncodingFlags      = (encAndAth >> 4) & 0x0Fu;
-        lame.ATHType            = encAndAth & 0x0Fu;
+            float peak = readBEFloat(data + offset + 11);
+            if (!std::isfinite(peak) || peak < 0.0f || peak > 10.0f)
+            {
+                peak = 0.0f;
+            }
+            lame.PeakSignalAmplitude    = peak;
 
-        lame.ABRBitrate         = data[offset + 20];
+            lame.RadioReplayGain        = readBE16(data + offset + 15);
+            lame.AudiophileReplayGain   = readBE16(data + offset + 17);
 
-        uint32_t delayAndPad    = ((uint32_t)data[offset + 21] << 16) |
-                                  ((uint32_t)data[offset + 22] << 8)  |
-                                   (uint32_t)data[offset + 23];
-        lame.EncoderDelay       = (uint16_t)((delayAndPad >> 12) & 0x0FFFu);
-        lame.EncoderPadding     = (uint16_t)(delayAndPad & 0x0FFFu);
+            uint8_t encAndAth       = data[offset + 19];
+            lame.EncodingFlags      = (encAndAth >> 4) & 0x0Fu;
+            lame.ATHType            = encAndAth & 0x0Fu;
 
-        lame.MiscFlags          = data[offset + 24];
-        lame.MP3Gain            = (int8_t)data[offset + 25];
-        lame.PresetAndSurround  = readBE16(data + offset + 26);
-        lame.MusicLength        = readBE32(data + offset + 28);
-        lame.MusicCRC           = readBE16(data + offset + 32);
-        lame.InfoTagCRC         = readBE16(data + offset + 34);
+            lame.ABRBitrate         = data[offset + 20];
+
+            uint32_t delayAndPad    = ((uint32_t)data[offset + 21] << 16) |
+                                      ((uint32_t)data[offset + 22] << 8)  |
+                                       (uint32_t)data[offset + 23];
+            lame.EncoderDelay       = (uint16_t)((delayAndPad >> 12) & 0x0FFFu);
+            lame.EncoderPadding     = (uint16_t)(delayAndPad & 0x0FFFu);
+
+            lame.MiscFlags          = data[offset + 24];
+            lame.MP3Gain            = (int8_t)data[offset + 25];
+            lame.PresetAndSurround  = readBE16(data + offset + 26);
+            lame.MusicLength        = readBE32(data + offset + 28);
+            lame.MusicCRC           = readBE16(data + offset + 32);
+            lame.InfoTagCRC         = readBE16(data + offset + 34);
+        }
     }
 
     return true;

@@ -48,6 +48,7 @@ struct XingHeader
     uint32_t    Quality;                // 0 (best) .. 100 (worst)
 
     bool        hasLAMEHeader;
+    bool        hasLAMEExtendedInfo;    // true when bytes after EncoderVersion are valid (LAME 3.90+ / non-LAME)
     LAMEHeader  lameHeader;
 };
 
