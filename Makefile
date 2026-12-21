@@ -74,6 +74,7 @@ CORE_SRCS := \
 	src/layer3decoderv2.cpp \
 	src/maindatabuffer.cpp \
 	src/mpegaudioframeextractor.cpp \
+	src/mpegaudioframeextractorv2.cpp \
 	src/sideinfo.cpp \
 	src/synthesisfilter.cpp \
 	src/synthesisfilterv2.cpp \
