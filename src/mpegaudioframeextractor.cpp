@@ -66,7 +66,21 @@ SyncResult MpegAudioFrameExtractor::syncNextFrame(Frame &outFrame)
 
             if (compatible)
             {
-                // Check we have enough data for this frame + next header/sideinfo guard
+                // Stream-locked path: previous frame was good and this compatible header
+                // sits at the exact byte predicted by the previous frame.
+                if (m_hasSyncedHeader && pBuf == pThisTime)
+                {
+                    if (remaining < (ptrdiff_t)candidateHeader.TotalFrameSize)
+                    {
+                        if (!bEndOfStream)
+                            return { SyncStatus_NeedMoreData, (uint32_t)(pBuf - pThisTime) };
+
+                        return { SyncStatus_Done, (uint32_t)(pBuf - pThisTime) };
+                    }
+                    break;
+                }
+
+                // De-synced path: require two consecutive compatible headers (current + next).
                 if (remaining < (ptrdiff_t)(candidateHeader.TotalFrameSize + GUARD_BUFFER_SIZE))
                 {
                     if (!bEndOfStream)
